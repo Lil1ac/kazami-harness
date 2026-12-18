@@ -354,15 +354,14 @@ class SubagentController:
         from agent_harness.tools.registry import ToolExecutor
 
         profile = PROFILES[arguments.role]
-        allowed = profile.tools.intersection(self.executor._enabled_names())
-        allowed = allowed.union(name for name in self.executor._enabled_names() if name.startswith("mcp_") and self.executor.mcp is not None and self.executor.mcp.research(name))  # 只继承父已选且人工审核的研究工具。
+        allowed = self.executor.allowed_for(arguments.role)
         if team_assignment is not None:
             from agent_harness.teams.models import MEMBER_TOOLS
             allowed = allowed.union(MEMBER_TOOLS)
         config = parent.manifest.config.model_copy(deep=True)
         role_model = config.role_models.get(arguments.role)
         if role_model is not None:
-            config = config.model_copy(update=role_model.model_dump())
+            config = config.model_copy(update=role_model.model_dump()).inherit_generation(parent.manifest.config)
         config.tools = [tool for tool in config.tools if tool in allowed]
         config.mcp_tools = [item for item in config.mcp_tools if item.name in allowed]
         config.skills = list(arguments.skill_names)
@@ -370,7 +369,14 @@ class SubagentController:
         config.limits = limits.model_copy(update={"max_model_turns": turns, "max_tool_calls": calls, "run_timeout_seconds": seconds})
         config.system_prompt = profile.system_prompt
         planning = self.executor.planning.state if self.executor.planning is not None else parent.manifest.planning
-        prompt = json.dumps({"父轮要求": parent.manifest.task.prompt, "批准范围": [plan.model_dump(mode="json") for plan in planning.plans if plan.status == "approved"],
+        issue = parent.manifest.task.issue
+        handoff = None if not issue else {
+            "工单": str(issue.id), "修订": issue.revision, "上游运行": str(parent.manifest.run_id),
+            "条件": [(item.id, item.text) for item in issue.criteria], "约束": issue.constraints,
+            "证据": parent.manifest.task.issue_context, "职责": arguments.role, "可用工具": sorted(allowed),
+            "剩余额度": {"模型轮数": turns, "工具次数": calls, "秒": seconds},
+            "交付": "按条件列出改动、证据位置、实际结果及未验证路径；不得代替维护者批准。"}
+        prompt = json.dumps({"工单交接": handoff, "父轮要求": parent.manifest.task.prompt, "批准范围": [plan.model_dump(mode="json") for plan in planning.plans if plan.status == "approved"],
                              "关联工作项": {key: linked_task[key] for key in ("id", "subject", "description", "acceptance")} if linked_task else None,
                              "研究任务": arguments.objective, "成员历史交接摘要": team_assignment.get("member_summary", "") if team_assignment else None}, ensure_ascii=False)
         child_id = uuid4()
@@ -409,7 +415,8 @@ class SubagentController:
                 await self._abandon_workspace(child_id)
                 self.executor.tasks.service.release_delegation(str(child_id), "子工作区准备失败，未启动模型。")
                 raise SubagentError(getattr(error, "code", "subagent_workspace_failed"), getattr(error, "message", "无法准备隔离开发环境。")) from None
-        manifest = RunManifest(run_id=child_id, session_id=parent.manifest.session_id or parent.manifest.run_id,
+        manifest = RunManifest(run_id=child_id, composition=parent.manifest.composition,
+                               session_id=parent.manifest.session_id or parent.manifest.run_id,
                                task=parent.manifest.task.model_copy(update={"prompt": prompt, "verifier": None, "workspace": workspace, "python_execution": execution}),
                                config=config, origin=parent.manifest.origin, automation=parent.manifest.automation, planning=planning.model_copy(deep=True),
                                delegation=DelegationOrigin(parent_run_id=parent.manifest.run_id, role=arguments.role, task_id=arguments.task_id, write_scope=scope,
@@ -455,7 +462,9 @@ class SubagentController:
         if spent is not None:
             result.permissions = spent.model_copy(deep=True)
         now = asyncio.get_running_loop().time()
-        child = RunContext(manifest, store, result, min(now + record.timeout_seconds, parent.deadline), started_at=now, record_root=parent.runs_root, budget_parent=parent)
+        child = RunContext(manifest, store, result, min(now + record.timeout_seconds, parent.deadline), started_at=now,
+                           record_root=parent.runs_root, budget_parent=parent, agent_factory=parent.agent_factory,
+                           model_request_guard=parent.model_request_guard)
         self._publish(record, child)
         parent.result.subagents.append(record)
 
@@ -467,9 +476,7 @@ class SubagentController:
         for field, value in (("model_turns", record.max_model_turns), ("tool_calls", record.max_tool_calls)):
             child.reserved[field] = value
             parent.reserved[field] = parent.reserved.get(field, 0) + value
-        inherited = copy(inputs)
-        inherited.memory = inputs.memory.fork(manifest, child.emit)
-        task = asyncio.create_task(self._run_child(child, record, allowed, inherited))
+        task = asyncio.create_task(self._run_child(child, record, allowed, inputs))
         self.jobs[manifest.run_id] = task
         if background:
             self.pending_reports.add(manifest.run_id)
@@ -533,8 +540,7 @@ class SubagentController:
             scope = intersect_scope(record.write_scope, config.permission_policy.write_roots) if developing else []
             if developing:
                 config.permission_policy.write_roots = scope
-            allowed = PROFILES[record.role].tools.intersection(self.executor._enabled_names())
-            allowed = allowed.union(name for name in self.executor._enabled_names() if name.startswith("mcp_") and self.executor.mcp is not None and self.executor.mcp.research(name))  # 接续也重新取父级研究能力交集。
+            allowed = self.executor.allowed_for(record.role)
             if record.team_id is not None:
                 from agent_harness.teams.models import MEMBER_TOOLS
                 allowed = allowed.union(MEMBER_TOOLS)
@@ -565,7 +571,8 @@ class SubagentController:
                 owned["delegation_parent_id"] = str(parent.manifest.run_id)
                 owned["delegation_scope"] = scope
                 projects._write_json(projects._metadata_dir(identifier) / "ownership.json", owned)
-            manifest = RunManifest(run_id=identifier, session_id=parent.manifest.session_id or parent.manifest.run_id,
+            manifest = RunManifest(run_id=identifier, composition=parent.manifest.composition,
+                session_id=parent.manifest.session_id or parent.manifest.run_id,
                 task=old.task, config=config, origin=old.origin, automation=parent.manifest.automation, planning=parent.manifest.planning.model_copy(deep=True),
                 permission_resume=child_resume,
                 delegation=DelegationOrigin(parent_run_id=parent.manifest.run_id, role=record.role, task_id=record.task_id,
@@ -619,28 +626,26 @@ class SubagentController:
 
         受控失败写终态和部分证据，存储错误上抛，由父生命周期收拢；不进入顶层队列。
         """
-        from agent_harness.runtime.agent import run_agent
         from agent_harness.runtime.runner import AgentStopped
-        from agent_harness.tools.registry import ToolExecutor
         parent, manifest, result, store = self.parent, child.manifest, child.result, child.store
         config = manifest.config
         try:
-            executor = ToolExecutor(manifest.task.workspace, parent.runs_root, config, python_execution=manifest.task.python_execution,
-                                    readonly=allowed if record.role != "develop" else None)
+            # 在首次 await 前截取父输入，同时纳入 finally，确保插件初始化失败也会释放已预留的预算。
+            inputs = copy(inputs)
+            if inputs.memory is not None:
+                inputs.memory = inputs.memory.fork(manifest, child.emit)
+            factory = child.agent_factory
+            executor = factory.executor(manifest, child.runs_root, allowed=allowed)
             executor.bind_run(store.run_dir)
-            executor.delegation_tools = allowed if record.role == "develop" else None
-            if record.team_id is not None:
-                from agent_harness.teams.controller import TeamController
-                executor.team = TeamController(child, self, record.team_member_id, executor=executor)
             async with asyncio.timeout_at(child.deadline):
                 parent_config = parent.manifest.config
                 if (config.provider, config.requested_model) == (parent_config.provider, parent_config.requested_model):
-                    await run_agent(child, self.client, executor, inherited_context=inputs)
+                    await factory.run(child, self.client, executor, inherited_context=inputs)
                 else:
                     if parent.role_client is None:
                         raise ModelError("model_not_ready", "独立角色的模型客户端不可用。")
                     async with parent.role_client(config) as client:
-                        await run_agent(child, client, executor, inherited_context=inputs)
+                        await factory.run(child, client, executor, inherited_context=inputs)
             result.execution_status = "completed"
         except AgentStopped as error:
             result.execution_status, result.stop_reason = error.status, error.reason
@@ -674,11 +679,16 @@ class SubagentController:
             child.reserved.clear()
             if not result.usage_complete:
                 parent.result.usage_complete = False
+            if "executor" in locals():
+                from agent_harness.runtime.runner import _collect_tool_state
+                _collect_tool_state(result, executor)
+            # 只读研究同样可以拥有插件进程和后台资源，父租约必须沿用所有角色中最坏的清理事实。
+            rank = {"not_needed": 0, "complete": 1, "unknown": 2, "incomplete": 3}
+            if rank[result.cleanup_status] > rank[parent.result.cleanup_status]:
+                parent.result.cleanup_status = result.cleanup_status
             if record.role == "develop":
-                from agent_harness.runtime.runner import _collect_tool_state, _file_operation
+                from agent_harness.runtime.runner import _file_operation
                 from agent_harness.subagents.workspaces import in_scope, changed_paths
-                if "executor" in locals():
-                    _collect_tool_state(result, executor)
                 try:
                     review = await _file_operation(self.executor.project_manager.capture, manifest.run_id, finalizing=True)
                     record.snapshot_status = review.snapshot_status
@@ -704,9 +714,6 @@ class SubagentController:
                     if result.execution_status == "completed":
                         result.execution_status, result.stop_reason = "failed", "subagent_snapshot_failed"
                 self.executor.tasks.service.release_delegation(str(manifest.run_id), "子成果待审阅采纳。" if result.execution_status == "completed" else "子执行已停止，请核对证据后接续。")
-                rank = {"not_needed": 0, "complete": 1, "unknown": 2, "incomplete": 3}
-                if rank[result.cleanup_status] > rank[parent.result.cleanup_status]:
-                    parent.result.cleanup_status = result.cleanup_status
             if result.execution_status != "running":
                 events = self.report_events(child)
                 result.subagent_report = finalize_report(result, events, role=record.role)

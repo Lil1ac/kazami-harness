@@ -30,7 +30,7 @@ export interface LifecycleStageTrace {
   seq: number; // 运行内连续序号，同阶段比较新旧时使用。
   components: {
     name: string; // 组件稳定标识。
-    source: string; // 当前执行的宿主模块。
+    source: string; // 本次执行组件的来源插件 ID。
     outcome: keyof typeof lifecycleOutcomes; // 此次组件结果。
     reason?: string | null; // 有稳定停止或等待原因时返回。
   }[];

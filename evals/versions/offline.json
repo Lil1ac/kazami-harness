@@ -1,0 +1,717 @@
+{
+  "digest": "c5c6fb4a5d3e680a1b16e0826e4f464b2153566f78bff5e9f88e8f208d67c341",
+  "updated": "2026-12-12T03:56:21.623361+00:00",
+  "cases": {
+    "django__django-16661": {
+      "status": "passed",
+      "report": "3f7abd1a-1557-4924-87d0-441df6683077",
+      "reason": null,
+      "script": "b263d7201adb89be737ec720b5c6c31a8350dc645ad1976c8ea7c4cd099cf27f",
+      "targets": 1,
+      "regressions": 36,
+      "certificate": "d358c7413b7e5d4721c41bdcb1e3d152919998e40d0369ce594ea63397dd7692",
+      "image_id": "sha256:2fc366a974440a46436f1ff9e8ec69ce7675fb87858abdcfd2b7821a90f119cb"
+    },
+    "django__django-16145": {
+      "status": "passed",
+      "report": "31430132-8ebb-47c2-98c1-f7d7ff6cdba9",
+      "reason": null,
+      "script": "49d115948ee41880d46e8c9b42e7ebce80eb1ba3d2d1a35ace1e8b008f102008",
+      "targets": 1,
+      "regressions": 174,
+      "certificate": "e179adcf46f823d718951a0224659b5541f2dfc3008082be5c1f2bdbcdf2e0c4",
+      "image_id": "sha256:73759043f4e93113d3ca4315967a25bd69a6bb516082eb62e61b2a0cd5707662"
+    },
+    "sympy__sympy-23413": {
+      "status": "passed",
+      "report": "c14e5b4a-49e0-4123-967c-200c39e1881e",
+      "reason": null,
+      "script": "0634bf9325c0f0291ec97dda68ea19bb2b2aa006f4ecd9cdd1a0a8dae2d79392",
+      "targets": 1,
+      "regressions": 2,
+      "certificate": "3a55d2a08b734295df0783cc58272dc98e4ccac8ea61785fb7fe3143d5f06535",
+      "image_id": "sha256:0405f497cf7d11625b22f4b5acfc1a0a3355f1271ccf7cc9de098d47a50af1cd"
+    },
+    "sphinx-doc__sphinx-8721": {
+      "status": "passed",
+      "report": "1bb0d93e-3c46-4854-bce5-7463802762be",
+      "reason": null,
+      "script": "2b49db642234a9185324035693812fe94dc63b76091bfc3f3fad75363bb2a663",
+      "targets": 1,
+      "regressions": 3,
+      "certificate": "a4e26260e94ef5c78fdebbda11ba4c49686540bc15f3634aeb5bdd53ffea303f",
+      "image_id": "sha256:3ad159bf66341d98ae1012d128efd8c2d70f616e64ee76f40d25a14ebba9b03b"
+    },
+    "django__django-13128": {
+      "status": "passed",
+      "report": "8012c535-ba09-4427-8820-31411fd6016b",
+      "reason": null,
+      "script": "5e1f64085ea826480cb26ab40ef01098e9eae7669cd6e6189230c8dd434af6d3",
+      "targets": 7,
+      "regressions": 134,
+      "certificate": "b3d35fa89463a328eab6b0f04448c6fe548918d5680e035427fd8767f9894b87",
+      "image_id": "sha256:d7eb71a85e8ed3ad4e068ddf8811073569aecdd24e049079d2f1e2f93d368b65"
+    },
+    "pydata__xarray-7233": {
+      "status": "passed",
+      "report": "4492af44-9fc1-4e1b-89ff-2a562f33a2b2",
+      "reason": null,
+      "script": "f150444705a961da873bd4c36812cd2cc965a8ab317560e97f569da4320af0fd",
+      "targets": 1,
+      "regressions": 189,
+      "certificate": "1fd3c19df5505f314327c3c6302c488a8d1e0d2b83f6c75cb1327da12cc25238",
+      "image_id": "sha256:34ad0ebb1194a9753abb5ff4d241c12b48ef6382d22abc23d45a82c9ccb43d79"
+    },
+    "django__django-13417": {
+      "status": "passed",
+      "report": "59c58531-219a-436b-8318-6e74e375f197",
+      "reason": null,
+      "script": "a58c24b500cd3585e278d35f494a95c00a58781a2c9f824763bc11892cd0fe96",
+      "targets": 2,
+      "regressions": 280,
+      "certificate": "fb42cb1d4d58e9948cb0749169409977323c5da98a2732cd18f22b271f8d0120",
+      "image_id": "sha256:f6a9d111252292cdf0068f0526acd8543beec70ab980d17dcb06e77f765567c8"
+    },
+    "django__django-16527": {
+      "status": "passed",
+      "report": "585d23e5-6a51-49f1-b973-b3e987320271",
+      "reason": null,
+      "script": "da415ce085d3d60430c8a3f71a584c219aef073c75c389aa26e51a38ff8d5fb9",
+      "targets": 1,
+      "regressions": 6,
+      "certificate": "6de7120ddebc666a7c4554f46e43edc23b3aa5ca5ffea32553e0a62a449aee76",
+      "image_id": "sha256:657684a2242dc8698d426921eecb501543252ef00a32d1395e31ea8d03fd0e84"
+    },
+    "django__django-10973": {
+      "status": "passed",
+      "report": "ffe83379-7610-4f29-af03-6a36c0e59449",
+      "reason": null,
+      "script": "af4befe3517d00ce8ff1e3b0e0649d218b48a8b5b7c74e8d27c96704722c79c1",
+      "targets": 5,
+      "regressions": 0,
+      "certificate": "66bd95131bce06bc68ba5b10941e7919c997279670d7a8bfc4155453bc248cf5",
+      "image_id": "sha256:ee9c2383c3890dd7ff00392325aff3ee2b422eb399baf04c20648662b602624a"
+    },
+    "django__django-11133": {
+      "status": "passed",
+      "report": "122d7704-fb9d-4d53-8a91-058c7269a785",
+      "reason": null,
+      "script": "9e208692e1f3e7588a6d6e7d0668f29558ef3bba28b72fcdb690d0075ed56b51",
+      "targets": 1,
+      "regressions": 64,
+      "certificate": "04b037d11f97a83b6ddca8d743999302bb1d8aee2ccdf179de4e95731630b36d",
+      "image_id": "sha256:03b08ca8fc4367ff25ea4150bfd2bcfca94a1eaf0952bf522bdb97949a78f036"
+    },
+    "astropy__astropy-7671": {
+      "status": "passed",
+      "report": "f836410a-167f-435d-8599-a9a830a03d34",
+      "reason": null,
+      "script": "19e034b38093140b374ae0c6a6d8d0b005a33ec418c6b6eaf1340f8f1d7d1c06",
+      "targets": 1,
+      "regressions": 3,
+      "certificate": "c7fe4a7ef8a38ca3024897eafec125c1ca242cc9d4412bf936d07b4ed4dd1ee8",
+      "image_id": "sha256:048d1bb0a7db2e43fc15388db84565f921adc0dcf976dc93fd9d3cce64d1fef3"
+    },
+    "django__django-16938": {
+      "status": "passed",
+      "report": "e6b82335-e48f-4f4e-8db6-ec77747a3139",
+      "reason": null,
+      "script": "6bdfeb8f4a8e44e59dd85a89d3e17b641fef77fb3f1878b201594de5f4eff600",
+      "targets": 23,
+      "regressions": 65,
+      "certificate": "882a95d710848e0c9b7fe4df394d73a779c3cf73c78f5f4b270a4d6bfabba083",
+      "image_id": "sha256:6053bc590482932a0c62acedb5f94df950f2d871612b2b7af9a009cf5010274c"
+    },
+    "sympy__sympy-16886": {
+      "status": "passed",
+      "report": "7f6348a2-5f8d-40c6-990b-ef538fb406bb",
+      "reason": null,
+      "script": "3db6de5f5ad67a442501decb5e0cc07fc8bb33d2e080706f073ae65c191884db",
+      "targets": 1,
+      "regressions": 42,
+      "certificate": "0c98edd04eb8d93ab0a62d628e43ab8524c697f827adba85ab9b81516f2db30e",
+      "image_id": "sha256:ef6962cc38502486b14a8673524bd43e6a6a6547d02c4b7b1715e74458362366"
+    },
+    "django__django-10097": {
+      "status": "failed",
+      "report": "809dbc40-bc85-46db-9cd8-88efdca2c91e",
+      "reason": "invalid_case",
+      "script": "6c1635c7dd7a9f8ad723934c5aaf8c95f8930c1902e76492bd9e3b6015a8c132",
+      "targets": 438,
+      "regressions": 1432,
+      "detail": "空补丁通过 438 项目标、1432 项回归。参考补丁通过 438 项目标、1432 项回归"
+    },
+    "django__django-15280": {
+      "status": "passed",
+      "report": "54d69deb-0908-4bd5-9a8b-d9361aec2aa7",
+      "reason": null,
+      "script": "c9bfe8cf78b624a965d67a7517309ae7ca7bfe81d60e55ead9858784e5c86f4c",
+      "targets": 1,
+      "regressions": 85,
+      "certificate": "644823c119a27e846ed51b24ea8a04c7de2e5ce77ac18e60329ccecd93d156b2",
+      "image_id": "sha256:c42ac2709bf2b9886179c2c18d2c83e40ae1302e1619a3446daae6f120ee2d33"
+    },
+    "django__django-14140": {
+      "status": "passed",
+      "report": "36c56ac6-776e-411d-b94a-83ad8cfe9ed6",
+      "reason": null,
+      "script": "f6163085de86746546a642225ec8adf87016da45713ef35e39f010736f285e88",
+      "targets": 4,
+      "regressions": 199,
+      "certificate": "a5b1ec8cb272c176665a82882cc4c2531c28ed8ff69d8d4d77a540995d7ba32c",
+      "image_id": "sha256:3ed1a9652b0476ebb99bf82373ad2017b6809963312a72fc2457d87d21555180"
+    },
+    "matplotlib__matplotlib-20488": {
+      "status": "failed",
+      "report": "321e8317-f022-4d63-81e8-7e3da266d447",
+      "reason": "invalid_case",
+      "script": "06d3c176ec9d0be625f338ab7416e03fd74e11989aa762383b3ce45dc2a9b457",
+      "targets": 1,
+      "regressions": 111,
+      "detail": "空补丁通过 0 项目标、110 项回归。参考补丁通过 1 项目标、110 项回归"
+    },
+    "scikit-learn__scikit-learn-25973": {
+      "status": "passed",
+      "report": "04a16845-7a04-4d38-8e27-0f099b5f370e",
+      "reason": null,
+      "script": "33db20ec56dd04e65f8c5a62ab3917480a8872a7d71259661aa200d4fdc0f429",
+      "targets": 1,
+      "regressions": 72,
+      "certificate": "7eb496f6d8c34a757e58bdb4f461e43096708276fb3107ed6be60c8977397c0c",
+      "image_id": "sha256:36f14a37aed57080e4220cee9ca819a5d0bc6aff9321fb09b01a09b766234e57"
+    },
+    "django__django-11964": {
+      "status": "passed",
+      "report": "597ea965-2205-4d7d-b8ab-029b226911d1",
+      "reason": null,
+      "script": "c8a37b1a74f0ea6894ae1582f3e05c9b5f7c264417646825662b5c1270f915d6",
+      "targets": 2,
+      "regressions": 15,
+      "certificate": "4b7142bd8dda7086dfb889755a7d4987c41981422872668dc56e48c49d5a2262",
+      "image_id": "sha256:bb840e5a07f0552c1fb8d68e4a0b378be827dd23bbcb215b5e05b52f7909e3e8"
+    },
+    "sympy__sympy-12096": {
+      "status": "passed",
+      "report": "07f6cf4a-f265-4735-b9b5-5a92dd6f8405",
+      "reason": null,
+      "script": "682d5cf22a55dc8261f83531bda8cecb933eed77f77b84780c2104f539d4902e",
+      "targets": 1,
+      "regressions": 43,
+      "certificate": "f61c027e870be2c1568452ac38e8254dae9f59413a9187e35627738fab4f12e6",
+      "image_id": "sha256:660e7d92998f55c98443175b42fe6e4234ba788b4e1cda753384059edd7cc1b8"
+    },
+    "sphinx-doc__sphinx-7757": {
+      "status": "passed",
+      "report": "9656cea6-6f9f-4914-9d70-ffb7d71c6c49",
+      "reason": null,
+      "script": "0eb06db3477888a5c7ea26d96a00bf2b264667baaa9865dbc9a7455b1b8bedf1",
+      "targets": 1,
+      "regressions": 33,
+      "certificate": "50670b083fde86e361ec9bd94d2b40c0b88bd7d7375cee7ca58a797cf7ea63d2",
+      "image_id": "sha256:2ec63928131f897d3eb58b599aa6e4c6fe34db8b1e523ea7f075c8da70102b02"
+    },
+    "scikit-learn__scikit-learn-14894": {
+      "status": "passed",
+      "report": "0fbe9a19-be8f-4174-87e3-2d6341daa8e9",
+      "reason": null,
+      "script": "62a5e76f5825b3c7cfbe6ae3711c51209294d852cc5d1e71fb655657a19b8de8",
+      "targets": 1,
+      "regressions": 85,
+      "certificate": "19171c42db0d992403cce25e3dcf7ac11c32c3d47faa954d0adda02fe8674e7d",
+      "image_id": "sha256:8da183c4aec240716abed4c4f4a079d95ab47b6bdb83a9f4e472d9a79fc0501d"
+    },
+    "django__django-14771": {
+      "status": "passed",
+      "report": "c1eb6374-42ab-4550-b162-f0007e7f05cc",
+      "reason": null,
+      "script": "99b0c6f361ff56cdf425880483a08c592564ca7514679e185d0abd7bcb58d3c6",
+      "targets": 1,
+      "regressions": 60,
+      "certificate": "6b481f8bae0a5b3eec16ec20fac2ed065bdc6763b86667d90df9f6b5b8d20071",
+      "image_id": "sha256:5994e5ec38df96106aa0696a72d7c7ea538bbcc1783a0de1b69fdb02b547931a"
+    },
+    "django__django-15098": {
+      "status": "passed",
+      "report": "a181ebbb-0c0e-48dc-99fd-bde2e762342f",
+      "reason": null,
+      "script": "6afcef8d78ae4c470a089aa37367b15fb693945d99a5b301e1f37a0d3c1848e7",
+      "targets": 2,
+      "regressions": 88,
+      "certificate": "c18798555cf3c0958ab1d74dffac66203024b72d70dc5ea07fe943a762d5aff4",
+      "image_id": "sha256:428c60663ad7d04c9507b11a452a1dff40a830e4a84950b89979a7fb74b0c23c"
+    },
+    "django__django-16662": {
+      "status": "passed",
+      "report": "7f17138b-1ce8-46e2-90c4-8c9dfd3c41ab",
+      "reason": null,
+      "script": "a1eba5c7941157a0d100b2f730eaef6bd3b9cbb385e88c21a6dfcd79755040ed",
+      "targets": 1,
+      "regressions": 51,
+      "certificate": "845fce46f6bc0f56b295f6eb8f4ba8e4233b393d34117bef0f2505168ce16267",
+      "image_id": "sha256:ca7f9508b5a257feb67032ace35ad9373caa179aaba0d7eb1a3a41ef9b9110f8"
+    },
+    "sphinx-doc__sphinx-9367": {
+      "status": "passed",
+      "report": "71e2d43d-6c55-46c1-9a7c-522d544f4b8c",
+      "reason": null,
+      "script": "61ec0420aff2331f3de4d5c7a75378a54a4c12a373e437d42a3fe437734f27c2",
+      "targets": 1,
+      "regressions": 25,
+      "certificate": "33842b3ff31ca66efe502677ad38618aad14d53c15bb31287ddfef15c10fac59",
+      "image_id": "sha256:136303d1bb0afc67a8193ef8ec8b21e2b84d6b1408d4b34f697a731e71e03c4e"
+    },
+    "django__django-16595": {
+      "status": "passed",
+      "report": "a6b69a81-4952-48ea-b78b-760a06244845",
+      "reason": null,
+      "script": "ed23e90815ff5a2f08fc9ee917aa9c92f9c314b04a2686c63d02ff340416dba8",
+      "targets": 1,
+      "regressions": 37,
+      "certificate": "eb4991bcbc8c0a9f7287e708ece0d7290b2637c0abf0e7447aeb266fe1226d7e",
+      "image_id": "sha256:717e2df227dae274a1ced6a2b5359e7cb825ad103309f8309eb5845ee9281029"
+    },
+    "django__django-11820": {
+      "status": "passed",
+      "report": "53726d97-dd98-4b8b-bc30-fd33acd01e36",
+      "reason": null,
+      "script": "abad0c97894b95b1cdb31d10134d5a7090fdaacd445913d3163ed54244e3d871",
+      "targets": 2,
+      "regressions": 61,
+      "certificate": "9e227d11de3dd4aca79d65999d75ef1dbe9ff022c7992f055d4128a61dc7d487",
+      "image_id": "sha256:0985b3dac3609373287faaf74a7a72b807427f128af1444069e3193bd8e997cf"
+    },
+    "sympy__sympy-22080": {
+      "status": "passed",
+      "report": "53d6ff94-f317-45b8-9046-ffef768adc42",
+      "reason": null,
+      "script": "3fbf2d80eb6634ac57eab48694474e37922e477651a1875b7bb9f25405472f13",
+      "targets": 3,
+      "regressions": 91,
+      "certificate": "1dc44e88d46ab463a89ffbe4b4bd9ca009beb8ec90d377eff22d21ae5b8d2985",
+      "image_id": "sha256:5a3e4c68efa2b015c68bbab892258282ec379ee34cc79ef7a148afefb9d010f8"
+    },
+    "pytest-dev__pytest-10051": {
+      "status": "passed",
+      "report": "1fd43079-17bc-4239-894f-99557df7560b",
+      "reason": null,
+      "script": "1e8c906946b43d963fe5977bbeed36629a58f772f33b982a27fd70b886d95be6",
+      "targets": 1,
+      "regressions": 15,
+      "certificate": "e0f4957058f9a56b08c9aa5b18119cbf4bba495839a42d1894abda310c5e1936",
+      "image_id": "sha256:47249870b662ac39235d6cc8231cac31ee17fe1524ec594fe957fd205e9f33a3"
+    },
+    "sympy__sympy-20428": {
+      "status": "passed",
+      "report": "791acc35-1aab-42f9-8e92-0acf94e7160a",
+      "reason": null,
+      "script": "7d70acb9962a9a897aa64c6891ecdd6eb562270cdf15dee277c92ba666a85855",
+      "targets": 1,
+      "regressions": 154,
+      "certificate": "e12520c20ab9c79e35e88c74baf88e3304e15c202524414aa928785694cc6a00",
+      "image_id": "sha256:0d167f5deffd6806b320e14016491a2518f33af2ca313fe47e368e3b5d9eca16"
+    },
+    "django__django-15930": {
+      "status": "passed",
+      "report": "af1b26bc-bb36-41a9-87c9-607c203e1303",
+      "reason": null,
+      "script": "baa064affc7b7929c32dbfee90c0232f29b059c39f605b852bb4dbe25102d4f7",
+      "targets": 1,
+      "regressions": 88,
+      "certificate": "39f08e143bdd816785053f9fa301d36cebdbd190f2a175ccb4cadb3292d98776",
+      "image_id": "sha256:7fd0b34caf0995b4eb8d32b7f7980baabeedf55beef301d0c3e1571b1145651b"
+    },
+    "sympy__sympy-15976": {
+      "status": "passed",
+      "report": "450fd6ed-10d1-4102-a27d-8d73d9259152",
+      "reason": null,
+      "script": "d43425427bc542026a2f1a90051cc1b878a6c2719e08816a8b97db648ecc6ad9",
+      "targets": 1,
+      "regressions": 37,
+      "certificate": "b240aa9daa28cb8fc026d238f02515e6a23016c29ba13d07883d54a43219070a",
+      "image_id": "sha256:208640694ab0dafdbc3ff72ff62e73a9858f115f2cc836c9dd0546533d4a1173"
+    },
+    "matplotlib__matplotlib-24177": {
+      "status": "passed",
+      "report": "1899901a-cb60-4cab-b11c-ee414cd56399",
+      "reason": null,
+      "script": "bbee32f046f54df8b8d3f6802e73171719f5a020cfe04be10545d667bca498ea",
+      "targets": 1,
+      "regressions": 768,
+      "certificate": "0aece6c4838dbfd4474c0f691c1d1d8368dc1814c931ef34b51e25885758d0c2",
+      "image_id": "sha256:5b52f28e9ada3fed0770b503d3c853977b9621797e1d947f97c14a0201c06505"
+    }
+  },
+  "history": [
+    {
+      "run": "7af39ce8",
+      "counts": {
+        "passed": 35,
+        "failure": 8
+      },
+      "http_wait_seconds": 2,
+      "job_wait_seconds": 12,
+      "project_wait_seconds": 10,
+      "failed": [
+        "test_real_crash_continues_once[intent]",
+        "test_real_crash_continues_once[applied]",
+        "test_real_crash_continues_once[created]",
+        "test_real_crash_continues_once[receipt]",
+        "test_real_crash_continues_once[model]",
+        "test_real_crash_keeps_unconfirmed_verifier_blocked",
+        "test_issue_return_repair_approval_and_integration",
+        "test_offline_agent"
+      ],
+      "junit": "3401658fa8e268655286f4aa4cd0999a4223d0ace7c218111cb633ce9f6c017a"
+    },
+    {
+      "run": "87555298",
+      "counts": {
+        "passed": 37,
+        "failure": 6
+      },
+      "http_wait_seconds": 2,
+      "job_wait_seconds": 12,
+      "project_wait_seconds": 10,
+      "failed": [
+        "test_real_crash_continues_once[intent]",
+        "test_real_crash_continues_once[applied]",
+        "test_real_crash_continues_once[created]",
+        "test_real_crash_continues_once[receipt]",
+        "test_real_crash_continues_once[model]",
+        "test_issue_return_repair_approval_and_integration"
+      ],
+      "junit": "fb09e0a80dba6ffb3a16563a700975057be32a17ea541e9034a5c0112adf5848"
+    },
+    {
+      "run": "5635f918",
+      "counts": {
+        "passed": 43
+      },
+      "http_wait_seconds": 15,
+      "job_wait_seconds": 60,
+      "project_wait_seconds": 60,
+      "failed": [],
+      "junit": "450de8612d861f5a4158868302fdde26e02b0e310d7e3bc85470eddb0f0256ca"
+    }
+  ],
+  "checks": [
+    {
+      "category": "权限与审批",
+      "name": "test_command_approval_executes_frozen_action_once_and_preserves_budget",
+      "status": "passed",
+      "seconds": 8.278,
+      "source": "tests/permissions/test_permissions.py::test_command_approval_executes_frozen_action_once_and_preserves_budget"
+    },
+    {
+      "category": "权限与审批",
+      "name": "test_changed_target_invalidates_approval",
+      "status": "passed",
+      "seconds": 7.795,
+      "source": "tests/permissions/test_permissions.py::test_changed_target_invalidates_approval"
+    },
+    {
+      "category": "权限与审批",
+      "name": "test_expired_approval_rejects_and_still_allows_cancellation",
+      "status": "passed",
+      "seconds": 5.917,
+      "source": "tests/permissions/test_permissions.py::test_expired_approval_rejects_and_still_allows_cancellation"
+    },
+    {
+      "category": "权限与审批",
+      "name": "test_pending_survives_restart_without_automatic_execution",
+      "status": "passed",
+      "seconds": 14.171,
+      "source": "tests/permissions/test_permissions.py::test_pending_survives_restart_without_automatic_execution"
+    },
+    {
+      "category": "权限与审批",
+      "name": "test_concurrent_approve_and_reject_have_one_winner",
+      "status": "passed",
+      "seconds": 7.398,
+      "source": "tests/permissions/test_permissions.py::test_concurrent_approve_and_reject_have_one_winner"
+    },
+    {
+      "category": "权限与审批",
+      "name": "test_unknown_action_after_storage_failure_is_not_replayed",
+      "status": "passed",
+      "seconds": 8.669,
+      "source": "tests/permissions/test_permissions.py::test_unknown_action_after_storage_failure_is_not_replayed"
+    },
+    {
+      "category": "权限与审批",
+      "name": "test_host_restriction_changed_after_approval_request_invalidates_action",
+      "status": "passed",
+      "seconds": 5.158,
+      "source": "tests/permissions/test_permissions.py::test_host_restriction_changed_after_approval_request_invalidates_action"
+    },
+    {
+      "category": "中断与进程",
+      "name": "test_timeout_cleans_process_and_keeps_partial_output",
+      "status": "passed",
+      "seconds": 0.915,
+      "source": "tests/execution/test_processes.py::test_timeout_cleans_process_and_keeps_partial_output"
+    },
+    {
+      "category": "中断与进程",
+      "name": "test_timeout_and_cancel_clean_blocking_child_tree[False]",
+      "status": "passed",
+      "seconds": 1.429,
+      "source": "tests/execution/test_processes.py::test_timeout_and_cancel_clean_blocking_child_tree"
+    },
+    {
+      "category": "中断与进程",
+      "name": "test_timeout_and_cancel_clean_blocking_child_tree[True]",
+      "status": "passed",
+      "seconds": 0.749,
+      "source": "tests/execution/test_processes.py::test_timeout_and_cancel_clean_blocking_child_tree"
+    },
+    {
+      "category": "中断与进程",
+      "name": "test_real_crash_continues_once[intent]",
+      "status": "passed",
+      "seconds": 42.776,
+      "source": "tests/web/test_crash_recovery.py::test_real_crash_continues_once"
+    },
+    {
+      "category": "中断与进程",
+      "name": "test_real_crash_continues_once[applied]",
+      "status": "passed",
+      "seconds": 41.691,
+      "source": "tests/web/test_crash_recovery.py::test_real_crash_continues_once"
+    },
+    {
+      "category": "中断与进程",
+      "name": "test_real_crash_continues_once[created]",
+      "status": "passed",
+      "seconds": 50.164,
+      "source": "tests/web/test_crash_recovery.py::test_real_crash_continues_once"
+    },
+    {
+      "category": "中断与进程",
+      "name": "test_real_crash_continues_once[receipt]",
+      "status": "passed",
+      "seconds": 53.479,
+      "source": "tests/web/test_crash_recovery.py::test_real_crash_continues_once"
+    },
+    {
+      "category": "中断与进程",
+      "name": "test_real_crash_continues_once[model]",
+      "status": "passed",
+      "seconds": 40.824,
+      "source": "tests/web/test_crash_recovery.py::test_real_crash_continues_once"
+    },
+    {
+      "category": "中断与进程",
+      "name": "test_real_crash_keeps_unconfirmed_verifier_blocked",
+      "status": "passed",
+      "seconds": 15.533,
+      "source": "tests/web/test_crash_recovery.py::test_real_crash_keeps_unconfirmed_verifier_blocked"
+    },
+    {
+      "category": "中断与进程",
+      "name": "test_queue_cancel_dedupe_and_restart",
+      "status": "passed",
+      "seconds": 4.855,
+      "source": "tests/web/test_jobs_api.py::test_queue_cancel_dedupe_and_restart"
+    },
+    {
+      "category": "上下文与委派",
+      "name": "test_nested_mixed_batch_keeps_boundaries_and_archive",
+      "status": "passed",
+      "seconds": 0.088,
+      "source": "tests/context/test_scopes.py::test_nested_mixed_batch_keeps_boundaries_and_archive"
+    },
+    {
+      "category": "上下文与委派",
+      "name": "test_scope_without_archive_retains_source",
+      "status": "passed",
+      "seconds": 0.047,
+      "source": "tests/context/test_scopes.py::test_scope_without_archive_retains_source"
+    },
+    {
+      "category": "上下文与委派",
+      "name": "test_duplicate_reappears_when_original_is_folded",
+      "status": "passed",
+      "seconds": 0.117,
+      "source": "tests/context/test_scopes.py::test_duplicate_reappears_when_original_is_folded"
+    },
+    {
+      "category": "上下文与委派",
+      "name": "test_interrupted_scope_uses_only_committed_receipt[False-open_scope]",
+      "status": "passed",
+      "seconds": 0.165,
+      "source": "tests/context/test_scopes.py::test_interrupted_scope_uses_only_committed_receipt"
+    },
+    {
+      "category": "上下文与委派",
+      "name": "test_interrupted_scope_uses_only_committed_receipt[False-close_scope]",
+      "status": "passed",
+      "seconds": 0.166,
+      "source": "tests/context/test_scopes.py::test_interrupted_scope_uses_only_committed_receipt"
+    },
+    {
+      "category": "上下文与委派",
+      "name": "test_interrupted_scope_uses_only_committed_receipt[True-open_scope]",
+      "status": "passed",
+      "seconds": 0.141,
+      "source": "tests/context/test_scopes.py::test_interrupted_scope_uses_only_committed_receipt"
+    },
+    {
+      "category": "上下文与委派",
+      "name": "test_interrupted_scope_uses_only_committed_receipt[True-close_scope]",
+      "status": "passed",
+      "seconds": 0.171,
+      "source": "tests/context/test_scopes.py::test_interrupted_scope_uses_only_committed_receipt"
+    },
+    {
+      "category": "上下文与委派",
+      "name": "test_parent_cancel_drains_both_children",
+      "status": "passed",
+      "seconds": 2.69,
+      "source": "tests/subagents/test_parallel.py::test_parent_cancel_drains_both_children"
+    },
+    {
+      "category": "上下文与委派",
+      "name": "test_cancel_one_via_http_keeps_sibling_and_history",
+      "status": "passed",
+      "seconds": 5.933,
+      "source": "tests/subagents/test_parallel.py::test_cancel_one_via_http_keeps_sibling_and_history"
+    },
+    {
+      "category": "上下文与委派",
+      "name": "test_budget_is_reserved_before_second_child_acceptance",
+      "status": "passed",
+      "seconds": 4.667,
+      "source": "tests/subagents/test_parallel.py::test_budget_is_reserved_before_second_child_acceptance"
+    },
+    {
+      "category": "插件装配",
+      "name": "test_dependency_sort_validation_and_fingerprint",
+      "status": "passed",
+      "seconds": 0.002,
+      "source": "tests/runtime/test_plugin_kernel.py::test_dependency_sort_validation_and_fingerprint"
+    },
+    {
+      "category": "插件装配",
+      "name": "test_scope_rolls_back_partial_activation_and_releases_in_reverse",
+      "status": "passed",
+      "seconds": 0.003,
+      "source": "tests/runtime/test_plugin_kernel.py::test_scope_rolls_back_partial_activation_and_releases_in_reverse"
+    },
+    {
+      "category": "插件装配",
+      "name": "test_same_file_task_in_both_profiles",
+      "status": "passed",
+      "seconds": 3.654,
+      "source": "tests/runtime/test_composed_profiles.py::test_same_file_task_in_both_profiles"
+    },
+    {
+      "category": "插件装配",
+      "name": "test_minimal_with_required_policy_needs_its_tools",
+      "status": "passed",
+      "seconds": 0.006,
+      "source": "tests/runtime/test_composed_profiles.py::test_minimal_with_required_policy_needs_its_tools"
+    },
+    {
+      "category": "插件装配",
+      "name": "test_profile_change_while_queued_rejects_before_run",
+      "status": "passed",
+      "seconds": 3.721,
+      "source": "tests/web/test_composition_pinning.py::test_profile_change_while_queued_rejects_before_run"
+    },
+    {
+      "category": "插件装配",
+      "name": "test_pending_action_cannot_be_approved_under_another_composition",
+      "status": "passed",
+      "seconds": 5.919,
+      "source": "tests/web/test_composition_pinning.py::test_pending_action_cannot_be_approved_under_another_composition"
+    },
+    {
+      "category": "工单与采纳",
+      "name": "test_issue_return_repair_approval_and_integration",
+      "status": "passed",
+      "seconds": 74.765,
+      "source": "tests/web/test_issue_api.py::test_issue_return_repair_approval_and_integration"
+    },
+    {
+      "category": "工单与采纳",
+      "name": "test_issue_input_permissions_and_failed_check_retry",
+      "status": "passed",
+      "seconds": 8.719,
+      "source": "tests/web/test_issue_api.py::test_issue_input_permissions_and_failed_check_retry"
+    },
+    {
+      "category": "工单与采纳",
+      "name": "test_durable_receipts_and_automatic_repair",
+      "status": "passed",
+      "seconds": 23.82,
+      "source": "tests/web/test_issue_durability.py::test_durable_receipts_and_automatic_repair"
+    },
+    {
+      "category": "工单与采纳",
+      "name": "test_issue_workbench",
+      "status": "passed",
+      "seconds": 49.869,
+      "source": "tests/web/test_issue_workbench.py::test_issue_workbench"
+    },
+    {
+      "category": "评测与预算",
+      "name": "test_ledger",
+      "status": "passed",
+      "seconds": 2.491,
+      "source": "tests/evaluation/test_lab.py::test_ledger"
+    },
+    {
+      "category": "评测与预算",
+      "name": "test_offline_agent",
+      "status": "passed",
+      "seconds": 19.51,
+      "source": "tests/evaluation/test_lab.py::test_offline_agent"
+    },
+    {
+      "category": "评测与预算",
+      "name": "test_http_queue",
+      "status": "passed",
+      "seconds": 41.551,
+      "source": "tests/evaluation/test_lab.py::test_http_queue"
+    },
+    {
+      "category": "评测与预算",
+      "name": "test_crash_reconcile",
+      "status": "passed",
+      "seconds": 0.957,
+      "source": "tests/evaluation/test_lab.py::test_crash_reconcile"
+    },
+    {
+      "category": "评测与预算",
+      "name": "test_credit_budget_rejects_other_endpoint_and_reserves_missing_usage",
+      "status": "passed",
+      "seconds": 0.004,
+      "source": "tests/evaluation/test_evaluation.py::test_credit_budget_rejects_other_endpoint_and_reserves_missing_usage"
+    },
+    {
+      "category": "评测与预算",
+      "name": "test_batch_limit_preserves_unfinished_denominator",
+      "status": "passed",
+      "seconds": 2.503,
+      "source": "tests/evaluation/test_evaluation.py::test_batch_limit_preserves_unfinished_denominator"
+    }
+  ],
+  "probes": [
+    {
+      "arm": "A",
+      "tools": 1,
+      "scripted_turns": 1
+    },
+    {
+      "arm": "B",
+      "tools": 2,
+      "scripted_turns": 3
+    },
+    {
+      "arm": "C",
+      "tools": 2,
+      "scripted_turns": 3
+    }
+  ]
+}

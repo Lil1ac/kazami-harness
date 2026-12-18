@@ -21,18 +21,17 @@ from agent_harness.schemas import RunConfig
 from agent_harness.storage.sessions import SessionError
 from agent_harness.storage.runs import StorageError
 from agent_harness.web.config import WebConfig
+from agent_harness.web.node import MARKER, Worker, node_lifetime
 from agent_harness.web.schemas import QueueSettings, ConversationPage, CreateProjectRequest, ProjectNameRequest, ProjectSettingsRequest, ConversationView, CreateRunRequest, FollowupRequest, RunView, ReviewDecision
 from agent_harness.web.service import WebRunManager, WebServiceError
-from agent_harness.web.project_catalog import CatalogError
+from agent_harness.web.project_catalog import CatalogError, search_config
 from agent_harness.web.jobs import JobRequest
 from agent_harness.web.recovery import RecoveryRequest
-from agent_harness.web.file_references import install_file_reference_routes
 from agent_harness.web.conversation_management import ConversationError, ConversationChange, ConversationBatch, ConversationPurge
 from agent_harness.work.tasks import TaskError, TaskService, TaskCreate, TaskUpdate
 from agent_harness.work.planning import PlanningError
 from agent_harness.memory.service import MemoryError
-from agent_harness.web.memory import install_memory_routes
-from agent_harness.config import ConfigurationError
+from agent_harness.config import ConfigurationError, load_config
 from agent_harness.context.skills import SkillError
 from agent_harness.permissions.store import PermissionStore
 
@@ -53,56 +52,54 @@ def create_app(
     model_client: ModelClient | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
     desktop: "DesktopHost | None" = None,
+    worker: Worker | None = None,
 ) -> FastAPI:
     """创建本地应用并返回 FastAPI；run_config/runs_root=None 使用安全默认配置与项目 .runs。
 
     web_config 固定可选工作区和前端目录；client/transport 是离线测试注入点，None 用真实模型。
     desktop 为原生宿主，None 表示独立 Web 服务；桌面模式启用会话认证、原生选择器和凭据读取。
+    worker 仅用于独立托管进程，配置后必须在所有请求上验证身份，不接受原生操作。
     lifespan 关闭时会等待活动任务清理；构造不调用模型，不读取密钥值到响应或日志。
     """
+    from agent_harness.config import ConfigurationError
+    root = runs_root or web_config.project_dir / ".runs"
+    if bool(worker) != (root / MARKER).exists() or (worker and desktop):
+        raise ConfigurationError("托管节点必须使用独立的记录目录和启动方式。")
+    if worker:
+        if worker != Worker.create(worker.name, worker.sandbox.image, web_config, root):
+            raise ConfigurationError("执行节点的项目或身份与记录目录不匹配。")
+        run_config = (run_config or load_config()).model_copy(deep=True)
+        run_config.hooks.project_enabled = False
+        run_config.hooks.rules = []
+        run_config.permission_policy.external = "deny"
+        run_config.mcp_tools, run_config.skills, run_config.skill_auto = [], [], False
+        run_config.skill_roots = []  # 节点不向远端暴露宿主登记的技能正文或附属文件。
     manager = WebRunManager(
         web_config,
-        run_config or RunConfig(),
+        run_config or load_config(),
         runs_root or web_config.project_dir / ".runs",
         model_client=model_client,
         transport=transport,
-        key_provider=desktop.api_key if desktop is not None else None,
+        desktop=desktop,
     )
-    if desktop is not None:
-        manager.folder_picker = desktop
-        desktop.manager = manager
-        manager.automations.native = desktop.native
+    manager.worker = worker
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         """在 app 生命周期内维护后台任务，退出时等待取消清理；yield None 不产生额外资源。"""
-        try:
-            manager.jobs.kick()
-            manager.automations.start()
-            yield
-        finally:
-            await manager.shutdown()
+        async with node_lifetime(manager), manager.plan.scope("host", manager):
+            try:
+                manager.jobs.kick()
+                manager.automations.start()
+                manager.forge.start()
+                yield
+            finally:
+                await manager.shutdown()
 
     app = FastAPI(title="Agent Harness 本地控制台", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.manager = manager  # 公开服务实例供生命周期与离线测试协调。
-    install_memory_routes(app, manager)
-    from agent_harness.web.evaluations import install_evaluation_routes
-    install_evaluation_routes(app, manager)
-    install_file_reference_routes(app, manager)
-    from agent_harness.web.automations import install_automation_routes
-    install_automation_routes(app, manager)
-    from agent_harness.web.runtime import install_runtime_routes
-    install_runtime_routes(app, manager)
-    from agent_harness.web.hooks import install_hook_routes
-    install_hook_routes(app, manager)
-    from agent_harness.web.mcp import install_mcp_routes
-    if desktop is not None:
-        manager.mcp_credential_provider = desktop.mcp_credential
-    install_mcp_routes(app, manager, desktop)
-    from agent_harness.web.model_providers import install_model_routes
-    install_model_routes(app, manager)
-    from agent_harness.web.skills import install_skill_routes
-    install_skill_routes(app, manager.skills)
+    for installer in manager.plan.contributions("web.routes").values():
+        installer(app, manager, desktop)
 
     @app.exception_handler(SkillError)
     async def skill_error(request: Request, error: SkillError) -> JSONResponse:
@@ -141,7 +138,7 @@ def create_app(
 
     @app.post("/api/jobs", status_code=202)
     async def enqueue(body: JobRequest) -> dict:
-        """持久接纳 body 运行请求并返回 JobView；页面断开不取消后台准备。"""
+        """持久接纳 body 并返回 JobView。工单入队即返回 issue_id，用作业状态跟进准备，断开页面不取消任务。"""
         pending = asyncio.create_task(manager.jobs.enqueue(body))
         return await asyncio.shield(pending)
 
@@ -263,7 +260,14 @@ def create_app(
         无 Origin 的本地 CLI/测试请求允许；浏览器仅允许同源与固定 Vite 开发源。
         testserver 仅是 ASGI 测试惯例名称，真实服务仍由 CLI 固定绑定 127.0.0.1。
         """
-        if request.url.hostname not in {"127.0.0.1", "localhost", "testserver"}:
+        if worker:
+            role = worker.authenticate(request)
+            if not role:
+                return _error(401, "worker_identity", "执行端身份核验失败，请检查节点和凭据。")
+            if not worker.permits(request, role):
+                return _error(403, "worker_forbidden", "当前节点或连接身份不允许此操作。")
+            request.state.worker_role = role
+        elif request.url.hostname not in {"127.0.0.1", "localhost", "testserver"}:
             return _error(400, "invalid_host", "本地服务只接受本机地址。")
         if desktop is not None and not desktop.authorized(request):
             return _error(403, "desktop_session_required", "请从 Agent Harness 桌面窗口操作。")
@@ -291,7 +295,7 @@ def create_app(
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
-        if desktop is not None:
+        if desktop is not None or worker:
             response.headers["Cache-Control"] = "no-store"
             response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
         return response
@@ -331,9 +335,12 @@ def create_app(
         return _error(500, "internal_error", "本地服务发生异常，请检查运行记录与目录权限。")
 
     @app.get("/api/options")
-    async def options() -> dict:
-        """返回宿主登记选项、默认配置、密钥存在标记和当前槽位；不接收参数。"""
+    async def options(request: Request) -> dict:
+        """返回宿主选项、配置及槽位。节点模式按 request 的已认证角色附加 node 能力，不返回密钥本身。"""
         result = await asyncio.to_thread(manager.options)
+        if worker:
+            result["node"] = worker.public(request.state.worker_role)
+            result["folder_picker_available"] = False
         if desktop is not None:
             result["desktop"] = desktop.public_settings()
         return result
@@ -371,7 +378,14 @@ def create_app(
     @app.put("/api/projects/{project_id}/settings")
     async def project_settings(project_id: str, body: ProjectSettingsRequest) -> dict:
         """保存用户明确填写的项目测试设置；只检查程序入口，执行留到新任务验收阶段。"""
-        await asyncio.to_thread(manager.catalog.configure_execution, project_id, body.test_command, body.test_timeout_seconds, body.python_executable)
+        if body.search_provider is not None:
+            search_config(manager.run_config, body.search_provider)
+        await asyncio.to_thread(
+            manager.catalog.configure_execution, project_id, body.test_command, body.test_timeout_seconds, body.python_executable,
+            issue_commands=body.issue_commands, issue_auto_repair=body.issue_auto_repair,
+            issue_repeat_limit=body.issue_repeat_limit,
+            search_provider=body.search_provider if "search_provider" in body.model_fields_set else "preserve",
+        )
         options = await asyncio.to_thread(manager.options)
         return next(item for item in options["recent_projects"] if item["id"] == project_id)
 
@@ -419,55 +433,6 @@ def create_app(
     async def conversation(run_id: UUID) -> ConversationView:
         """读取 run_id 所属会话和可继续原因；不启动模型或重新拍摄快照。"""
         return manager.conversations.view(run_id)
-
-    from agent_harness.web.teams import install_team_routes
-    install_team_routes(app, manager)
-
-    @app.get("/api/runs/{run_id}/subagents")
-    async def subagents(run_id: UUID) -> dict:
-        """只读run_id本轮委派列表；返回持久进度，不重投作业或调用模型。"""
-        return manager.list_subagents(run_id)
-
-    @app.get("/api/runs/{run_id}/subagents/{child_id}")
-    async def subagent(run_id: UUID, child_id: UUID, after: int = Query(default=0, ge=0),
-                       limit: int = Query(default=100, ge=1, le=100), offset: int = Query(default=0, ge=0)) -> dict:
-        """返回直属child_id有界事件和报告页；after/offset分别为事件序号及UTF-8字节偏移。"""
-        return manager.get_subagent(run_id, child_id, after, limit, offset)
-
-
-    @app.get("/api/runs/{run_id}/subagents/{child_id}/diff")
-    async def subagent_diff(run_id: UUID, child_id: UUID) -> dict:
-        """返回run_id登记child_id的固定补丁预览，最多256KiB；读取不捕获现场或执行模型。"""
-        detail = manager.get_subagent(run_id, child_id, 0, 1, 0)
-        if detail["subagent"]["role"] != "develop" or detail["subagent"]["snapshot_status"] != "ready":
-            raise HTTPException(409, detail="开发子成果尚无完整代码快照。")
-        path = await asyncio.to_thread(manager.projects.patch_path, child_id)
-        raw = await asyncio.to_thread(path.read_bytes)
-        return {"content": raw[:256 * 1024].decode("utf-8", errors="replace"), "truncated": len(raw) > 256 * 1024}
-
-    @app.post("/api/runs/{run_id}/subagents/{child_id}/review")
-    async def subagent_review(run_id: UUID, child_id: UUID, request: ReviewDecision) -> dict:
-        """明确保留或丢弃直属child_id工作树；run_id必须停止且无审批/集成待办，历史证据保持。"""
-        detail = manager.get_subagent(run_id, child_id, 0, 1, 0)
-        view = manager.get_run(run_id)
-        manager.management.require_active(str(view.session_id))
-        if detail["subagent"]["role"] != "develop" or view.active or manager.management.busy_reason(str(view.session_id)):
-            raise HTTPException(409, detail="请先完成父运行及相关后台作业。")
-        from agent_harness.permissions.store import PermissionStore
-        if PermissionStore(manager.runs_root).waiting(manager._read_history(run_id)) is not None:
-            raise HTTPException(409, detail="请先处理父会话中的子任务审批。")
-        async with manager.workspace_action(run_id):
-            operation = asyncio.create_task(asyncio.to_thread(manager.projects.decide, child_id, request.decision))
-            try:
-                return (await asyncio.shield(operation)).model_dump(mode="json")
-            except asyncio.CancelledError:
-                await asyncio.shield(operation)
-                raise
-
-    @app.post("/api/runs/{run_id}/subagents/{child_id}/cancel")
-    async def cancel_subagent(run_id: UUID, child_id: UUID) -> dict:
-        """停止run_id直属child_id，返回封存快照；同源与会话生命周期校验沿用公共中间件。"""
-        return await manager.cancel_subagent(run_id, child_id)
 
     @app.post("/api/runs/{run_id}/cancel", response_model=RunView)
     async def cancel(run_id: UUID) -> RunView:
@@ -655,6 +620,18 @@ def create_app(
         except OSError:
             return _error(404, "artifact_not_found", "产物未登记或不可访问。")
 
+    if worker:
+        @app.get("/api/node")
+        async def node(request: Request) -> dict:
+            """向已认证 request 返回节点身份、协议和镜像，不启动模型或读取源码。"""
+            return worker.public(request.state.worker_role)
+    else:
+        install_frontend(app, web_config)
+    return app
+
+
+def install_frontend(app: FastAPI, web_config: WebConfig) -> None:
+    """从 web_config 的受信任构建目录为 app 提供前端，独立网关和本机服务共用。"""
     def frontend_file(relative: str) -> Path:
         """解析构建目录内 relative 文件并返回绝对路径；不存在或越界抛固定 404。"""
         try:
@@ -678,8 +655,13 @@ def create_app(
     @app.get("/jobs/{job_id}")
     @app.get("/settings")
     @app.get("/automations")
+    @app.get("/issues")
+    @app.get("/issues/{issue_id}")
+    @app.get("/issues/{issue_id}/review")
     @app.get("/evaluations")
     @app.get("/evaluations/{evaluation_id}")
+    @app.get("/assistant")
+    @app.get("/projects")
     @app.get("/projects/{project_id}")
     async def frontend_page() -> Response:
         """返回前端路由统一 index；尚未构建时给出本地构建步骤，不影响 API 使用。"""
@@ -694,8 +676,3 @@ def create_app(
                 status_code=503,
             )
         return FileResponse(index, media_type="text/html", headers={"Cache-Control": "no-cache"})
-
-    if desktop is not None:
-        from agent_harness.desktop.api import install_routes
-        install_routes(app, desktop, manager)
-    return app

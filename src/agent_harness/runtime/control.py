@@ -2,11 +2,14 @@
 
 from copy import deepcopy
 import json
+from contextlib import nullcontext
 from typing import Literal
 from uuid import UUID
 
 from pydantic import Field
 
+from agent_harness.execution import processes
+from agent_harness.execution.commands import command_records
 from agent_harness.schemas import DataModel
 from agent_harness.storage.sessions import payload_digest
 from agent_harness.work.tasks import WorkStore, TaskError, encode, now
@@ -48,6 +51,73 @@ class ControlStore:
         db.execute("INSERT OR REPLACE INTO runtime_controls VALUES (?,?)", (state["run_id"], encode(state)))
         self.store.event(db, state["session_id"], {"type": "runtime_control_updated", "run_id": state["run_id"]})
 
+    @staticmethod
+    def command_reviewable(history) -> bool:
+        """从 history 识别父进程已退出的清理异常；审批恢复与普通工具的顶层原因不同。"""
+        result = history.result
+        return bool(result and result.cleanup_status == "unknown" and result.execution_status == "failed"
+                    and result.stop_reason in {"command_descendants_unconfirmed", "process_cleanup_failed"}
+                    and any((item.get("result") or {}).get("error_code") == "command_descendants_unconfirmed"
+                            for item in command_records(history)))
+
+    @staticmethod
+    def _review_digest(history) -> str:
+        """绑定 history 的运行归属、命令事件和终态，返回复核摘要；旧日志改变后复核失效。"""
+        # 仅签入日志实际保存的字段。读取时模型补出的默认配置不属于那次执行的证据。
+        return payload_digest([history.manifest.model_dump(mode="json", exclude_unset=True),
+                               *[event.model_dump(mode="json", exclude_unset=True) for event in history.events]])
+
+    def reviewed(self, history, db=None) -> bool:
+        """核对 history 是否已有匹配的清理复核；db 可复用调用方事务，默认自行读取。"""
+        if history.warnings or history.result is None or history.result.cleanup_status != "unknown":
+            return False
+        state = self.get(str(history.manifest.run_id), db)
+        return bool(state and state["status"] == "finished" and state.get("cleanup_reviewed_at")
+                    and state.get("cleanup_digest") == self._review_digest(history))
+
+    def review_cleanup(self, history, job: dict, db) -> None:
+        """在释放 job 租约的同一 db 事务中记录人工复核；不改写 history，也不重放动作。
+
+        仅接纳父进程有退出回执、唯一疑点为管道未结束的命令。其他资源、缺失 PID、
+        活动进程或目录身份不一致均抛 TaskError，调用方回滚整个事务。
+        """
+        result = history.result
+        manifest = history.manifest
+        state = self.get(job["run_id"], db)
+        if (history.warnings or not self.command_reviewable(history)
+                or result.subagents or result.team or result.verification or result.verification_attempts
+                or any(item.get("cleanup_status", "not_needed") not in {"complete", "not_needed"}
+                       for item in result.hooks.get("records", []))
+                or not state or state["status"] != "needs_review" or not state["finished_at"]
+                or state["session_id"] != job["session_id"] or state["run_id"] != str(manifest.run_id)):
+            raise TaskError("cleanup_unverified", "缺少可独立核对的命令终态，请检查运行记录和相关资源。")
+        try:
+            root = manifest.task.workspace
+            info = root.stat()
+            if (root.resolve(strict=True) != root or not root.is_dir()
+                    or state["workspace_identity"] != [info.st_dev, info.st_ino]):
+                raise OSError
+        except (OSError, RuntimeError):
+            raise TaskError("workspace_changed", "执行目录已移除或被替换，不能解除阻塞。") from None
+        pending = []
+        for record in command_records(history):
+            if record["cleanup_status"] in {"not_needed", "complete"}:
+                continue
+            detail = record.get("result") or {}
+            if (record["run_id"] != job["run_id"] or record["status"] != "failed"
+                    or record["cleanup_status"] != "unknown" or detail.get("exit_code") is None
+                    or detail.get("error_code") != "command_descendants_unconfirmed" or not record.get("finished_at")):
+                raise TaskError("cleanup_unverified", "命令退出状态无法核验，保留工作区占用。")
+            pending.append(record.get("pid"))
+            descendants = detail.get("remaining_pids", [])
+            if not isinstance(descendants, list):
+                raise TaskError("cleanup_unverified", "无法确认命令的后代进程列表，请保留现场。")
+            pending.extend(descendants)
+        if not pending or not all(processes.process_tree_clear(pid) for pid in pending):
+            raise TaskError("cleanup_busy", "仍有相关进程或无法读取进程状态，请检查任务管理器后重试。")
+        state.update(status="finished", cleanup_reviewed_at=now(), cleanup_digest=self._review_digest(history))
+        self.save(state, db)
+
     def create(self, context) -> dict:
         """为 context 排他建立初始状态；已有记录拒绝重新绑定，返回已保存状态。"""
         info = context.manifest.task.workspace.stat()
@@ -81,12 +151,15 @@ class ControlStore:
             self.save(state, db)
         return state
 
-    def input(self, run_id: str, request: RuntimeInput) -> dict:
-        """持久接纳 request；run_id 必须仍在运行，相同编号异文拒绝，返回消息副本。"""
+    def input(self, run_id: str, request: RuntimeInput, *, transaction=None) -> dict:
+        """持久接纳 request，返回消息副本。run_id 必须仍在运行，相同编号异文拒绝。
+
+        transaction 为可选的同库写事务，工单路由传入时与投递回执同时提交，默认自行提交。
+        """
         if not request.prompt.strip():
             raise TaskError("invalid_prompt", "补充要求不能为空白。")
         digest = payload_digest(request.model_dump(mode="json", exclude={"request_id"}))
-        with self.store.transaction() as db:
+        with self.store.transaction() if transaction is None else nullcontext(transaction) as db:
             state = self.get(run_id, db)
             if state is None:
                 raise TaskError("runtime_not_ready", "运行控制尚未就绪。")

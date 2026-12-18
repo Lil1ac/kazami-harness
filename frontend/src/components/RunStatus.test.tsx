@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { makeProject, makeRun } from '../test/fixtures';
+import { makeIssue, makeProject, makeRun } from '../test/fixtures';
 import { RunStatus, StateBreakdown, runSummary } from './RunStatus';
 
 describe('执行、验收与清理状态', /* 用户必须能够区分执行完成与内容通过。 */ () => {
@@ -49,6 +49,21 @@ it('项目测试通过后仍明确等待人工审阅', () => {
   expect(runSummary(run).label).toBe('整理代码改动');
 });
 
+it('工单详情与会话列表只说明项目回归的实际状态', () => {
+  // 工单验收仍待执行，公开测试通过不代表条件已修复。
+  const run = makeRun({ project: makeProject(), issue: makeIssue() });
+  run.result.validation_status = 'passed';
+  render(<><RunStatus run={run} /><StateBreakdown run={run} /></>);
+  expect(screen.getAllByText('项目回归通过')).toHaveLength(2);
+  expect(screen.queryByText('测试通过')).not.toBeInTheDocument();
+  expect(runSummary({ ...run, issue: true, project: true }).label).toBe('项目回归通过');
+  run.result.validation_status = 'failed';
+  expect(runSummary(run).label).toBe('项目回归未通过');
+  run.active = true;
+  run.phase = 'verification';
+  expect(runSummary(run).label).toBe('项目回归中');
+});
+
 it('修复阶段明确显示次数，重新测试期间继续展示测试状态', () => {
   // 不能把原模型回答或旧检查通过视为整个任务已完成。
   const run = makeRun({ active: true, source_kind: 'project', phase: 'model_request' });
@@ -59,6 +74,23 @@ it('修复阶段明确显示次数，重新测试期间继续展示测试状态'
   expect(runSummary(run).label).toBe('测试中');
 });
 
+
+it('区分交付失败与无进展收尾，正常任务不继承旧原因', () => {
+  // 同一候选在重试时可能发生状态变化，优先检查执行终态。
+  const run = makeRun();
+  run.result.execution_status = 'failed';
+  run.result.stop_reason = 'candidate_changed';
+  expect(runSummary(run).label).toBe('验证后补丁已变化');
+  run.result.execution_status = 'limit_exceeded';
+  run.result.stop_reason = 'batch_rejected';
+  expect(runSummary(run).label).toBe('工具批次超出余量，整批未执行');
+  run.result.stop_reason = 'max_tool_calls';
+  expect(runSummary(run).label).toBe('达到工具次数限制');
+  run.result.stop_reason = 'no_progress';
+  expect(runSummary(run).label).toBe('多次提醒后仍无进展');
+  run.result.execution_status = 'completed';
+  expect(runSummary(run).label).not.toBe('多次提醒后仍无进展');
+});
 
 it('模型证书错误直接说明原因，同时保持活动和清理状态优先', () => {
   // 用户无需展开诊断即可识别证书问题；活动及清理未确认时不提前显示终态。

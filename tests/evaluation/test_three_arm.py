@@ -11,7 +11,7 @@ import pytest
 from agent_harness.config import load_config
 from agent_harness.context.archive import ContextArchive, ReadContextArguments
 from agent_harness.context.compression import message_groups
-from agent_harness.evaluation.budget import RESERVATION_PICOS, USD_PICOS
+from agent_harness.evaluation.budget import BatchBudget, RESERVATION_PICOS, USD_PICOS, validate_billing_config
 from agent_harness.evaluation.campaign_budget import CampaignBudget
 from agent_harness.evaluation.engine import context_profile, trial_schedule
 from agent_harness.evaluation.mini import run_mini
@@ -171,20 +171,33 @@ def test_window_archive_obeys_thinking_tool_protocol(tmp_path: Path):
     assert len([unit for unit in message_groups(final) if unit.messages[0].get("tool_calls")]) == 5
 
 
-def test_mini_native_format_repair_submission_and_billing(tmp_path: Path):
-    """原生循环先修复格式再提交；两次HTTP计费且轨迹与终止规则保持上游格式。"""
+@pytest.mark.parametrize("service", ["historical", "ecnu", "local"])
+def test_mini_native_format_repair_submission_and_billing(tmp_path: Path, service: str):
+    """用临时目录和 service 指定的离线传输验证两次请求、认证归属及原生轨迹费用单位。"""
     config = load_config(Path("evals/swe-three-arm/deepseek.toml"))
     budget = ledger(tmp_path)
+    if service == "ecnu":
+        config = load_config(overrides={"generation": {"thinking": "enabled", "reasoning_effort": "high", "top_p": .95},
+            "requested_model": "ecnu-max", "limits": {"max_http_attempts_per_turn": 1}})
+        budget = BatchBudget(Experiment(max_cost_credits=1000), {}, lambda: None, validate_billing_config(config, credits=True))
+    elif service == "local":
+        config = load_config(overrides={"custom_providers": {"custom-local": {"name": "测试本机", "base_url": "http://127.0.0.1:9123/v1",
+            "default_model": "local-chat", "auth": "none"}}, "provider": "custom-local",
+            "generation": {"thinking": "enabled", "reasoning_effort": "high", "top_p": .95}})
+        budget = None
     bodies = []
 
     async def respond(request: httpx.Request) -> httpx.Response:
         """返回一条无工具格式错误和一条真实原生 Bash 提交；记录实际请求参数。"""
         bodies.append(json.loads(request.content))
+        assert str(request.url) == config.custom_providers[config.provider].endpoint
+        assert request.headers.get("authorization") == ("Bearer offline" if service != "local" else None)
+        assert bodies[-1]["model"] == config.requested_model
         message = {"role": "assistant", "content": "thinking", "reasoning_content": "reason"}
         if len(bodies) == 2:
             message["tool_calls"] = [{"id": "submit", "type": "function", "function": {"name": "bash",
                 "arguments": json.dumps({"command": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"})}}]
-        return httpx.Response(200, json={"model": "deepseek-v4.1-flash-1017", "choices": [{
+        return httpx.Response(200, json={"model": config.requested_model, "choices": [{
             "message": message, "finish_reason": "tool_calls" if len(bodies) == 2 else "stop"}], "usage": usage()})
 
     class Environment:
@@ -206,13 +219,19 @@ def test_mini_native_format_repair_submission_and_billing(tmp_path: Path):
         "offline", tmp_path / "trajectory.json", transport=httpx.MockTransport(respond)))
     assert result.execution_status == "completed", result.stop_reason
     assert result.final_answer == "patch"
-    assert result.model_turns == result.http_attempts == budget.state["calls_admitted"] == 2
+    assert result.model_turns == result.http_attempts == 2
+    if budget is not None:
+        assert budget.state["calls_admitted"] == 2
     assert result.tool_calls == 1 and result.usage_complete
     assert all(body["thinking"] == {"type": "enabled"} and body["reasoning_effort"] == "high" and body["top_p"] == .95 for body in bodies)
     assert evidence["trajectory_sha256"] and evidence["summary_calls"] == 0
     trajectory = json.loads((tmp_path / "trajectory.json").read_text(encoding="utf-8"))
     assert trajectory["info"]["mini_version"] == "2.4.6"
     assert trajectory["trajectory_format"] == "mini-swe-agent-1.1"
+    if service != "historical":
+        assert trajectory["info"]["model_stats"]["instance_cost"] is None
+    if service == "ecnu":
+        assert budget.state["known_microcredits"] > 0 and "known_usd_picos" not in budget.state
 
 def test_campaign_runs_204_new_trials_and_reuses_formal_first_repeat(tmp_path: Path, monkeypatch):
     """完整阶段调度使用假执行边界，验证18+150+36次调用、同一账本和六题三次统计。"""

@@ -1,0 +1,417 @@
+/* 新建、列表和阅读共用前台主题，页面只定义与使用任务相关的布局。 */
+.page-content > .start-workspace {
+  width: min(100%, 920px);
+  max-width: none;
+  margin: clamp(8px, 3.5vh, 40px) auto 0;
+}
+
+.task-start .task-start-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px 28px;
+  margin-bottom: 24px;
+}
+
+.task-start-heading h1,
+.project-workspace-header h1 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.task-start-heading .project-selector {
+  width: min(100%, 360px);
+  margin: 0;
+}
+
+.task-start-heading .project-selection-empty {
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+.task-start .start-input-surface,
+.session-workspace .message-composer {
+  border: 1px solid var(--strong-line);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.task-start .start-input-surface:focus-within,
+.session-workspace .message-composer:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow);
+}
+
+.start-form .start-input-surface > .execution-context {
+  margin: 0;
+  padding: 10px 20px;
+  background: color-mix(in srgb, var(--raised) 70%, var(--surface));
+}
+
+.task-start .start-prompt textarea.ant-input {
+  font-size: 16px;
+  line-height: 1.65;
+}
+
+.task-start .start-prompt textarea::placeholder,
+.session-workspace .message-composer textarea::placeholder {
+  color: var(--muted);
+}
+
+.task-start .start-input-toolbar {
+  padding: 12px 16px;
+  margin-inline: 4px;
+  border-top: 1px solid var(--line);
+}
+
+.task-start .start-send-area {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.start-send-area .start-send.ant-btn {
+  flex-shrink: 0;
+  width: auto;
+  height: 36px;
+  padding-inline: 13px;
+  font-weight: 600;
+  border-radius: 10px;
+}
+
+/* 文件、模式和模型顺序与续聊一致，已选文件单独占一行。 */
+:is(.task-start, .session-workspace) .composer-file-references {
+  min-width: 0;
+  margin: 0;
+  max-width: 100%;
+}
+:is(.task-start, .session-workspace) .composer-file-references[data-attached='true'] {
+  flex: 1 0 100%;
+  padding-bottom: 6px;
+}
+.composer-file-references[data-attached='false'] > .ant-btn {
+  height: 32px;
+  padding-inline: 8px;
+  border-radius: 8px;
+  gap: 6px;
+}
+.composer-file-references > .ant-btn .anticon {
+  font-size: 15px;
+}
+:is(.start-send-area, .composer-toolbar) .start-model-select.ant-select {
+  height: 32px;
+  font-size: 12px;
+  border-radius: 8px;
+  background: var(--raised);
+}
+.execution-location > .anticon {
+  color: var(--accent);
+  font-size: 15px;
+}
+
+.task-start .task-advanced {
+  margin: 10px 0 0;
+}
+
+.task-start .task-advanced > summary {
+  min-height: 34px;
+  padding: 2px 9px;
+  font-size: 13px;
+  border-radius: 8px;
+  color: var(--muted);
+}
+
+.task-start .task-advanced > summary:hover,
+.recent-history .workspace-actions a:hover {
+  color: var(--accent);
+}
+
+.start-workspace .recent-history {
+  margin-top: clamp(22px, 3vh, 36px);
+}
+
+.recent-history .workspace-actions a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+}
+
+/* 同一行先读标题，再比较状态与更新时间；复选框和管理按钮保持独立。 */
+.conversation-list .start-run-list {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  overflow: clip;
+  box-shadow: var(--shadow-panel);
+}
+.conversation-list-row {
+  padding-inline: 18px 12px;
+  transition: background-color var(--ease-ui);
+}
+.conversation-list-row:last-child { border-bottom: 0; }
+.conversation-list .start-run-list > li > a {
+  gap: 14px;
+  padding: 16px 0;
+  outline-offset: -2px;
+}
+.conversation-list .start-run-title { flex: 1; }
+.conversation-list .start-run-title strong { font-size: 14px; font-weight: 600; }
+.conversation-list .start-run-title small {
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  margin-top: 4px;
+}
+.conversation-symbol {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 37px;
+  height: 37px;
+  border-radius: 11px;
+  color: var(--muted);
+  background: var(--raised);
+  font-size: 17px;
+}
+.conversation-list-row:has(.run-state-badge[data-tone=warning]) .conversation-symbol {
+  color: var(--warning); background: var(--warning-soft);
+}
+.conversation-list-row:has(.run-state-badge[data-tone=processing]) .conversation-symbol {
+  color: var(--accent); background: var(--accent-soft);
+}
+.conversation-list .conversation-row-meta {
+  display: grid;
+  grid-template-columns: minmax(6em, auto) 19ch;
+  align-items: center;
+  justify-items: end;
+  gap: 4px 16px;
+}
+.conversation-row-meta > small { grid-column: 1 / -1; }
+.conversation-list .conversation-row-meta time {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.conversation-list .ant-empty {
+  margin: 0;
+  padding: 34px 16px;
+  border: 1px dashed var(--strong-line);
+  border-radius: var(--radius-panel);
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
+}
+.project-workspace .project-workspace-header > div:first-child { flex: 1 1 260px; min-width: 0; }
+.project-workspace-header { gap: 16px; flex-wrap: wrap; }
+.project-workspace .project-workspace-header { align-items: flex-start; margin-bottom: 22px; }
+.project-workspace-path, .project-workspace-path > span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.project-workspace .project-workspace-path { margin: 8px 0 0 55px; font-size: 12px; }
+.project-workspace-path span { min-width: 0; }
+.project-workspace-path span + span { color: var(--accent); }
+.project-workspace-header .new-conversation-link {
+  min-height: 36px;
+  font-size: 14px;
+  font-weight: 500;
+  border-radius: var(--radius-control);
+  padding-inline: 15px;
+}
+.history-issues, .project-shortcuts a {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  min-height: 36px;
+  padding-inline: 10px;
+  border-radius: 8px;
+}
+.project-shortcuts { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 22px; }
+.project-shortcuts a { background: var(--surface); border: 1px solid var(--line); }
+.project-shortcuts a .anticon { font-size: 16px; color: var(--accent); }
+@media (hover: hover) {
+  .history-issues:hover, .project-shortcuts a:hover, .task-start .task-advanced > summary:hover {
+    color: var(--accent); background: var(--accent-soft);
+  }
+}
+.history-view-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.history-view-header .conversation-category-tabs {
+  gap: clamp(16px, 2vw, 30px);
+  margin-inline-end: auto;
+  border: 0;
+}
+.history-view-header [role='tab'] { padding-block: 13px; font-size: 14px; }
+.history-view-header .history-result-count {
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.conversation-history .conversation-history-controls { gap: 10px; margin: 18px 0; }
+.conversation-history-controls .ant-input-search { min-width: min(100%, 260px); }
+.conversation-history .conversation-history-controls .ant-select { max-width: min(100%, 270px); }
+.history-workspace .conversation-history-controls > .ant-btn { margin-inline-start: auto; }
+.conversation-list .conversation-actions .ant-btn { color: var(--muted); }
+.conversation-history .conversation-batch-toolbar { gap: 10px; margin-bottom: 8px; }
+
+.project-workspace-drawer .ant-drawer-body {
+  padding: clamp(16px, 3vw, 28px);
+}
+
+.project-workspace-drawer .project-identity-form input[readonly] {
+  font-family: var(--code);
+  background: var(--raised);
+}
+
+/* 消息独立滚动，输入和最后一轮回答对齐；打开检查器后仍可在窄列输入。 */
+.session-workspace .session-header {
+  min-height: 66px;
+  padding: 10px clamp(12px, 2vw, 26px);
+  background: var(--surface);
+}
+
+.session-heading h1[title] {
+  font-size: 17px;
+  font-weight: 650;
+}
+
+.session-workspace .session-heading p {
+  font-size: 12px;
+}
+
+.conversation-surface .conversation-content {
+  max-width: 844px;
+  padding: clamp(18px, 3vw, 36px) 30px 12px;
+}
+.conversation-surface .conversation-scroll { scrollbar-gutter: stable both-edges; }
+.conversation-content .chat-turn:last-of-type { margin-bottom: 12px; }
+.conversation-content .message-actions:empty { display: none; }
+.session-workspace .assistant-heading {
+  font-size: 14px;
+  margin-bottom: 8px;
+}
+.session-workspace .turn-inspect {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.conversation-surface .user-message-body {
+  max-width: min(90%, 64ch);
+  border-radius: 16px 16px 4px 16px;
+  background: var(--accent-soft);
+}
+
+.assistant-heading strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.assistant-heading strong > .anticon {
+  padding: 6px;
+  border-radius: 8px;
+  background: var(--primary-fill);
+  color: var(--on-primary);
+}
+
+.assistant-content > [data-find-part='answer'] .markdown-message {
+  font-size: 15px;
+  line-height: 1.8;
+}
+
+.assistant-content .turn-activity > summary {
+  min-height: 32px;
+}
+
+.assistant-content .message-code pre {
+  border: 0;
+}
+
+.assistant-content .message-actions > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--accent);
+  padding-inline: 5px;
+  border-radius: 5px;
+}
+
+.assistant-content .message-actions > button:hover {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.session-workspace .composer-inner {
+  width: 100%;
+  max-width: 792px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px;
+  scrollbar-width: thin;
+}
+
+.conversation-surface .conversation-composer {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 52%;
+  padding: 6px 26px max(14px, env(safe-area-inset-bottom));
+}
+
+.session-workspace .composer-toolbar {
+  flex-wrap: wrap;
+}
+
+@media (max-width: 700px) {
+  .page-content > .start-workspace { margin-top: 0; }
+  .task-start-heading .project-selector { width: 100%; }
+  .task-start .task-start-heading { margin-bottom: 14px; }
+  .conversation-list .conversation-row-meta { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .conversation-list .conversation-row-meta time { font-size: 11px; white-space: normal; text-align: right; }
+  .conversation-symbol { display: none; }
+  .conversation-list-row { padding-inline: 12px 5px; }
+  .conversation-list .start-run-list > li > a { gap: 6px; }
+  .history-view-header { gap: 4px 8px; }
+  .history-view-header .history-result-count { font-size: 11px; }
+  .history-view-header [role='tab'] { font-size: 13px; }
+  .project-workspace .project-workspace-path { margin-left: 0; }
+  .project-workspace-header .workspace-actions { gap: 6px; }
+  .project-workspace-header .workspace-actions > :is(.ant-btn, a) { padding-inline: 9px; font-size: 13px; }
+  .project-shortcuts { gap: 7px; }
+  .project-shortcuts a { padding-inline: 8px; min-height: 34px; }
+  .project-workspace .conversation-history-controls .ant-input-search { flex: 1; min-width: 0; }
+  .conversation-history-controls .ant-input-search { max-width: none; }
+  .conversation-history .conversation-history-controls .ant-select { max-width: none; }
+  .task-start .task-start-heading { gap: 16px; }
+  .history-workspace .project-workspace-header .workspace-actions { width: auto; }
+  .project-workspace .project-workspace-header { align-items: flex-start; flex-wrap: wrap; }
+  .session-workspace .session-header { gap: 6px; }
+  .session-heading h1[title] { font-size: 15px; }
+  .session-workspace .conversation-composer textarea.ant-input { font-size: 16px; }
+  .conversation-surface .conversation-content { padding-inline: 16px; }
+  .conversation-surface .conversation-scroll { scrollbar-gutter: auto; }
+  .conversation-surface .conversation-composer { padding: 4px 12px max(10px, env(safe-area-inset-bottom)); }
+  .session-workspace .session-header { padding: 10px 12px; }
+  .session-heading p { flex-wrap: wrap; row-gap: 0; overflow-wrap: anywhere; }
+  .session-heading p:not(.session-directory) { max-height: 1.5em; overflow: hidden; }
+  .session-header-actions .ant-btn { min-height: 32px; }
+  .task-start .start-input-toolbar { padding: 6px 10px 12px; }
+  .task-start .start-prompt textarea.ant-input { padding-inline: 16px; }
+}
+@media (max-width: 480px) {
+  .project-shortcuts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .project-shortcuts a { justify-content: center; }
+  .project-workspace-header .workspace-actions > :is(.ant-btn, a) { flex: 1 0 auto; }
+  .history-workspace .project-workspace-header .workspace-actions { width: 100%; }
+  .history-workspace .workspace-actions .ant-btn-icon-only { flex: none; }
+  .history-view-header .conversation-category-tabs { gap: 13px; }
+}

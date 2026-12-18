@@ -1,3 +1,4 @@
+import {ForgeAccounts} from './ForgeSettings';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
@@ -11,9 +12,18 @@ import {
   Skeleton,
   Tabs,
 } from 'antd';
-import { CheckOutlined, UndoOutlined } from '@ant-design/icons';
+import {
+  ApiOutlined,
+  CheckOutlined,
+  ControlOutlined,
+  DesktopOutlined,
+  GithubOutlined,
+  SettingOutlined,
+  ToolOutlined,
+  UndoOutlined,
+} from '@ant-design/icons';
 import { useEffect, useState } from 'react';
-import { useLocation } from 'react-router';
+import { Link, useLocation } from 'react-router';
 import { McpSettings } from '../components/McpSettings';
 import { SkillSettings } from '../components/SkillSettings';
 import { errorMessage, getOptions, saveDesktopSettings } from '../api';
@@ -21,8 +31,10 @@ import { ModelServices } from '../components/ModelServices';
 import { HookSettings } from '../components/HooksPanel';
 import { effectiveConfig, useConfigDraft } from '../config';
 import { modelChoices, modelChoiceValue } from '../modelSelection';
+import { hasService } from '../composition';
+import { CompositionDetails } from '../components/CompositionDetails';
 import './SettingsPage.css';
-import type { OptionsResponse, RoleModels, RunConfig, RunLimits, ToolName } from '../types';
+import type { WorkerNode, OptionsResponse, RoleModels, RunConfig, RunLimits } from '../types';
 
 /** 用户可调整的总体预算；重试、清理和输出等内部限制由宿主配置维护。 */
 type TaskBudget = Pick<RunLimits, 'max_model_turns' | 'max_tool_calls' | 'run_timeout_seconds'>;
@@ -32,7 +44,7 @@ interface SettingsValues {
   downloads_directory?: string; // 桌面专用绝对下载目录，浏览器模式不提交。
   model?: string; // 已登记的默认模型选项，空值表示交给宿主。
   role_choices?: Partial<Record<keyof RoleModels, string>>; // 空值表示该角色继承会话。
-  tools: ToolName[]; // 用户明确允许的基础工具，至少选择一项。
+  tools: string[]; // 用户明确允许的基础工具，至少选择一项。
   limits: TaskBudget; // 三项总体预算，不包含隐藏的运行器阈值。
 }
 
@@ -46,15 +58,6 @@ const limitFields: LimitField[] = [
   { key: 'max_model_turns', label: '模型轮次', unit: '轮' },
   { key: 'max_tool_calls', label: '工具调用', unit: '次' },
   { key: 'run_timeout_seconds', label: '整个任务超时', unit: '秒' },
-];
-
-/** 五类基础工具的权限选项；与后端允许提交的 ToolName 保持一致。 */
-const toolOptions: { value: ToolName; label: string }[] = [
-  { value: 'read_file', label: 'read_file · 读取文件' },
-  { value: 'search_files', label: 'search_files · 搜索内容' },
-  { value: 'write_file', label: 'write_file · 写入文件' },
-  { value: 'edit_file', label: 'edit_file · 局部编辑文件' },
-  { value: 'run_command', label: 'run_command · 执行命令' },
 ];
 
 /** 当前宿主可配置的角色及中文名称。 */
@@ -83,10 +86,41 @@ export function SettingsPage() {
     queryKey: ['options'],
     queryFn: /* 只读取公开配置，不获取密钥值。 */ ({ signal }) => getOptions(signal),
   });
-  if (options.isPending) return <Skeleton active paragraph={{ rows: 6 }} />;
-  if (options.error)
-    return <Alert type="error" title="无法读取配置" description={errorMessage(options.error)} />;
+  if (options.isPending || options.error) return (
+    <div className="settings-workspace">
+      <header className="page-heading settings-heading">
+        <h1><SettingOutlined className="page-emblem" aria-hidden />运行配置</h1>
+      </header>
+      {options.error
+        ? <Alert type="error" title="无法读取配置" description={errorMessage(options.error)} />
+        : <Skeleton active paragraph={{ rows: 6 }} />}
+    </div>
+  );
+  if (options.data.node) return <WorkerSettings node={options.data.node} />;
   return <SettingsForm options={options.data} />;
+}
+
+/** 核对本次连接的节点 node。宿主目录、模型和密钥由节点维护者配置，客户端不能更换执行环境。 */
+function WorkerSettings({ node }: { node: WorkerNode }) {
+  const { hash } = useLocation();
+  const viewer = node.role === 'viewer';
+  return <div className="settings-workspace">
+    <header className="page-heading settings-heading">
+      <h1><DesktopOutlined className="page-emblem" aria-hidden />执行节点</h1>
+    </header>
+    <Tabs className="settings-tabs" key={hash} defaultActiveKey={!viewer && hash === '#forge' ? 'forge' : 'node'}
+      items={[{ key: 'node', label: '连接信息', children: <div className="settings-tab-body">
+        <h2>{node.id} · {viewer ? '只读' : '可操作'}</h2>
+        <p>任务在节点上独立执行。关闭窗口后可重新连接，在<Link to="/jobs">运行队列</Link>核对结果。</p>
+        <p>登记项目</p>
+        <div className="worker-projects">{node.projects.map(/* 各项目按节点编号定位。 */ id =>
+          <Link key={id} to={'/projects/' + encodeURIComponent(id)}>{id}</Link>)}</div>
+        <p>命令和验收使用断网容器。文件修改经工具保存，命令产生的临时文件在退出时清理。</p>
+        <code style={{ overflowWrap: 'anywhere' }}>{node.image}</code>
+        {viewer && <Alert type="info" showIcon title="当前连接只能查看记录，不能启动模型、执行命令或批准代码。" />}
+      </div> }, ...(!viewer ? [{ key: 'forge', label: '代码托管', children:
+        <div className="settings-tab-body"><ForgeAccounts /></div> }] : [])]} />
+  </div>;
 }
 
 /** 编辑后续任务配置；options 为宿主能力，桌面跨启动保存，浏览器使用临时覆盖。 */
@@ -99,7 +133,7 @@ function SettingsForm({ options }: { options: OptionsResponse }) {
   const [saving, setSaving] = useState(false); // 桌面设置保存期间防止重复提交。
   const [failure, setFailure] = useState<string | null>(null); // 保存失败的受控提示。
   const [section, setSection] = useState(
-    hash === '#model-services' || !Object.keys(options.model_providers).length
+    hash === '#forge'?'forge':hash === '#model-services' || !Object.keys(options.model_providers).length
       ? 'models'
       : 'defaults',
   ); // 当前设置分类；切换时保留未保存表单。
@@ -108,6 +142,7 @@ function SettingsForm({ options }: { options: OptionsResponse }) {
   const choices = modelChoices(options.model_providers);
   useEffect(
     /* 从配置直达链接进入时打开模型分类。 */ () => {
+      if (hash === '#forge') setSection('forge');
       if (hash === '#model-services') setSection('models');
     },
     [hash],
@@ -202,11 +237,26 @@ function SettingsForm({ options }: { options: OptionsResponse }) {
     if (!saving) form.submit();
   }
 
+  const integrationTabs = [
+    { key: 'skills', label: '技能', service: 'skills.library', children: <SkillSettings skills={options.skills || []} /> },
+    { key: 'mcp', label: 'MCP', service: 'mcp.factory', children: <McpSettings /> },
+    { key: 'hooks', label: 'Hooks', service: 'hooks.factory', children: <HookSettings projects={options.recent_projects} /> },
+  ].filter(/* 已关闭插件的管理入口与后台路由一起移除。 */ (tab) => hasService(options.composition, tab.service));
+  const toolOptions = options.tool_catalog.map(
+    /* 每项完整读出工具标识和用途，避免换行或样式改变复选框的无障碍名称。 */ (tool) => (
+      <Checkbox key={tool.id} value={tool.id} aria-label={`${tool.id} · ${tool.label}`}>
+        <span className="settings-tool">
+          <span>{tool.label}</span>
+          <code>{tool.id}</code>
+        </span>
+      </Checkbox>
+    ),
+  );
   const editingDefaults = section === 'defaults' || section === 'desktop';
   return (
     <div className="settings-workspace">
       <header className="page-heading settings-heading">
-        <h1>运行配置</h1>
+        <h1><SettingOutlined className="page-emblem" aria-hidden />运行配置</h1>
       </header>
       <Form
         component={false}
@@ -240,6 +290,7 @@ function SettingsForm({ options }: { options: OptionsResponse }) {
             {
               key: 'defaults',
               label: '运行默认值',
+              icon: <ControlOutlined aria-hidden />,
               forceRender: true,
               children: (
                 <form
@@ -251,7 +302,7 @@ function SettingsForm({ options }: { options: OptionsResponse }) {
                     <h2>默认模型</h2>
                     {choices.length > 0 ? (
                       <Form.Item name="model" label="默认模型">
-                        <Select virtual={false} options={choices} />
+                        <Select showSearch={{ optionFilterProp: 'label' }} virtual={false} options={choices} />
                       </Form.Item>
                     ) : (
                       <p className="settings-inline-notice">
@@ -277,16 +328,17 @@ function SettingsForm({ options }: { options: OptionsResponse }) {
                         { required: true, type: 'array', min: 1, message: '至少选择一类工具' },
                       ]}
                     >
-                      <Checkbox.Group options={toolOptions} className="tools-options" />
+                      <Checkbox.Group className="tools-options">{toolOptions}</Checkbox.Group>
                     </Form.Item>
                   </section>
+                  <CompositionDetails snapshot={options.composition} />
                   <Collapse
                     ghost
                     className="settings-advanced"
                     activeKey={advanced}
                     onChange={setAdvanced}
                     items={[
-                      ...(choices.length > 0
+                      ...(hasService(options.composition, 'agent.delegation') && choices.length > 0
                         ? [
                             {
                               key: 'roles',
@@ -302,6 +354,7 @@ function SettingsForm({ options }: { options: OptionsResponse }) {
                                     >
                                       <Select
                                         allowClear
+                                        showSearch={{ optionFilterProp: 'label' }}
                                         virtual={false}
                                         placeholder="继承会话模型"
                                         options={choices}
@@ -350,43 +403,31 @@ function SettingsForm({ options }: { options: OptionsResponse }) {
             {
               key: 'models',
               label: '模型服务',
+              icon: <ApiOutlined aria-hidden />,
               children: (
                 <div className="settings-tab-body">
                   <ModelServices options={options} />
                 </div>
               ),
             },
-            {
+            { key: 'forge', label: '代码托管', icon: <GithubOutlined aria-hidden />,
+              children: <div className="settings-tab-body"><ForgeAccounts /></div> },
+            ...(integrationTabs.length ? [{
               key: 'integrations',
               label: '技能与集成',
+              icon: <ToolOutlined aria-hidden />,
               children: (
                 <div className="settings-tab-body">
-                  <Tabs
-                    className="integration-tabs"
-                    defaultActiveKey="skills"
-                    animated={false}
-                    items={[
-                      {
-                        key: 'skills',
-                        label: '技能',
-                        children: <SkillSettings skills={options.skills || []} />,
-                      },
-                      { key: 'mcp', label: 'MCP', children: <McpSettings /> },
-                      {
-                        key: 'hooks',
-                        label: 'Hooks',
-                        children: <HookSettings projects={options.recent_projects} />,
-                      },
-                    ]}
-                  />
+                  <Tabs className="integration-tabs" animated={false} items={integrationTabs} />
                 </div>
               ),
-            },
+            }] : []),
             ...(options.desktop
               ? [
                   {
                     key: 'desktop',
                     label: '桌面',
+                    icon: <DesktopOutlined aria-hidden />,
                     forceRender: true,
                     children: (
                       <form

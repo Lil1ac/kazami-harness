@@ -1,3 +1,5 @@
+import { ForgeRules } from './ForgeSettings';
+import { TapdRules } from './IntakeRules';
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -15,7 +17,18 @@ import {
   Switch,
   Tabs,
 } from 'antd';
-import { ClockCircleOutlined, MoreOutlined, PlusOutlined, RightOutlined } from '@ant-design/icons';
+import {
+  BellOutlined,
+  CalendarOutlined,
+  ClockCircleOutlined,
+  EditOutlined,
+  FieldTimeOutlined,
+  MoreOutlined,
+  PlayCircleOutlined,
+  PlusOutlined,
+  RightOutlined,
+  ThunderboltOutlined,
+} from '@ant-design/icons';
 import { Link } from 'react-router';
 import {
   automationAction,
@@ -53,6 +66,14 @@ const statusLabels: Record<string, string> = {
   skipped: '已跳过',
   coalesced: '已合并等待',
 }; // 保留执行与验收的独立语义。
+
+// 列表图标区分触发来源，启停状态由右侧文字和开关独立表达。
+const scheduleIcons = {
+  cron: <CalendarOutlined />,
+  event: <ThunderboltOutlined />,
+  interval: <FieldTimeOutlined />,
+  once: <ClockCircleOutlined />,
+};
 
 /** 将value按显式timezone展示；timezone为空保留原偏移，无值表示没有后续时间。 */
 function timeLabel(value: string | null, timezone?: string): string {
@@ -270,201 +291,207 @@ function RuleEditor({
         {(save.error || advancedError) && (
           <Alert type="error" showIcon title={advancedError || errorMessage(save.error)} />
         )}
-        <label>
-          名称
-          <Input
-            value={name}
-            maxLength={100}
-            onChange={/* 名称仅改变草稿。 */ (event) => setName(event.target.value)}
-          />
-        </label>
-        <label>
-          项目
-          <Select
-            aria-label="自动化项目"
-            value={projectId}
-            onChange={setProjectId}
-            options={projects.map(
-              /* 仅可用登记项目进入选择器。 */ (item) => ({
-                value: item.id,
-                label: item.label,
-                disabled: !item.available,
-              }),
-            )}
-          />
-        </label>
-        <label>
-          任务
-          <Input.TextArea
-            rows={4}
-            value={prompt}
-            onChange={/* 提示词不作为宿主授权。 */ (event) => setPrompt(event.target.value)}
-          />
-        </label>
-        {project?.kind === 'project' && (
-          <label className="automation-inline">
-            <Switch checked={isolated} onChange={setIsolated} />
-            在独立工作树修改
-          </label>
-        )}
-        <div className="automation-form-row">
+        <fieldset className="automation-fieldset">
+          <legend>任务设置</legend>
           <label>
-            触发
-            <Select
-              aria-label="触发方式"
-              value={schedule.kind}
-              onChange={changeKind}
-              options={[
-                { value: 'cron', label: '每天 / 每周 / Cron' },
-                { value: 'interval', label: '固定间隔' },
-                { value: 'once', label: '一次性' },
-                { value: 'event', label: '本机运行事件' },
-              ]}
-            />
-          </label>
-          <label>
-            时区
+            名称
             <Input
-              value={schedule.timezone}
-              onChange={
-                /* 显式保存IANA时区，不跟随宿主时区。 */ (event) =>
-                  setSchedule({ ...schedule, timezone: event.target.value })
-              }
+              value={name}
+              maxLength={100}
+              onChange={/* 名称仅改变草稿。 */ (event) => setName(event.target.value)}
             />
           </label>
-        </div>
-        {schedule.kind === 'cron' && (
-          <>
-            <div className="automation-form-row">
-              <label>
-                重复
-                <Select
-                  aria-label="重复频率"
-                  value={customCron ? 'custom' : parts.frequency}
-                  onChange={/* 频率切换只修改草稿。 */ (value) => changeCadence(value)}
-                  options={[
-                    { value: 'daily', label: '每天' },
-                    { value: 'weekdays', label: '工作日' },
-                    { value: 'weekly', label: '每周' },
-                    { value: 'custom', label: '自定义 Cron' },
-                  ]}
-                />
-              </label>
-              {!customCron && (
+          <label>
+            项目
+            <Select
+              aria-label="自动化项目"
+              value={projectId}
+              onChange={setProjectId}
+              options={projects.map(
+                /* 仅可用登记项目进入选择器。 */ (item) => ({
+                  value: item.id,
+                  label: item.label,
+                  disabled: !item.available,
+                }),
+              )}
+            />
+          </label>
+          <label>
+            任务
+            <Input.TextArea
+              rows={4}
+              value={prompt}
+              onChange={/* 提示词不作为宿主授权。 */ (event) => setPrompt(event.target.value)}
+            />
+          </label>
+          {project?.kind === 'project' && (
+            <label className="automation-inline">
+              <Switch checked={isolated} onChange={setIsolated} />
+              在独立工作树修改
+            </label>
+          )}
+        </fieldset>
+        <fieldset className="automation-fieldset">
+          <legend>触发计划</legend>
+          <div className="automation-form-row">
+            <label>
+              触发
+              <Select
+                aria-label="触发方式"
+                value={schedule.kind}
+                onChange={changeKind}
+                options={[
+                  { value: 'cron', label: '每天 / 每周 / Cron' },
+                  { value: 'interval', label: '固定间隔' },
+                  { value: 'once', label: '一次性' },
+                  { value: 'event', label: '本机运行事件' },
+                ]}
+              />
+            </label>
+            <label>
+              时区
+              <Input
+                value={schedule.timezone}
+                onChange={
+                  /* 显式保存IANA时区，不跟随宿主时区。 */ (event) =>
+                    setSchedule({ ...schedule, timezone: event.target.value })
+                }
+              />
+            </label>
+          </div>
+          {schedule.kind === 'cron' && (
+            <>
+              <div className="automation-form-row">
                 <label>
-                  时间
-                  <Input
-                    type="time"
-                    aria-label="触发时间"
-                    value={parts.time}
+                  重复
+                  <Select
+                    aria-label="重复频率"
+                    value={customCron ? 'custom' : parts.frequency}
+                    onChange={/* 频率切换只修改草稿。 */ (value) => changeCadence(value)}
+                    options={[
+                      { value: 'daily', label: '每天' },
+                      { value: 'weekdays', label: '工作日' },
+                      { value: 'weekly', label: '每周' },
+                      { value: 'custom', label: '自定义 Cron' },
+                    ]}
+                  />
+                </label>
+                {!customCron && (
+                  <label>
+                    时间
+                    <Input
+                      type="time"
+                      aria-label="触发时间"
+                      value={parts.time}
+                      onChange={
+                        /* 浏览器时分直接编码为指定时区的 Cron，不转成本机时区。 */ (event) =>
+                          changeCadence(parts.frequency, event.target.value)
+                      }
+                    />
+                  </label>
+                )}
+              </div>
+              {!customCron && parts.frequency === 'weekly' && (
+                <label>
+                  星期
+                  <Select
+                    aria-label="执行星期"
+                    value={parts.day}
                     onChange={
-                      /* 浏览器时分直接编码为指定时区的 Cron，不转成本机时区。 */ (event) =>
-                        changeCadence(parts.frequency, event.target.value)
+                      /* 单周星期与时分一同写入表达式。 */ (day) =>
+                        changeCadence('weekly', parts.time, day)
                     }
+                    options={['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map(
+                      /* 星期名称与后端一致。 */ (day, index) => ({
+                        value: day,
+                        label: `星期${'一二三四五六日'[index]}`,
+                      }),
+                    )}
                   />
                 </label>
               )}
-            </div>
-            {!customCron && parts.frequency === 'weekly' && (
-              <label>
-                星期
-                <Select
-                  aria-label="执行星期"
-                  value={parts.day}
-                  onChange={
-                    /* 单周星期与时分一同写入表达式。 */ (day) =>
-                      changeCadence('weekly', parts.time, day)
-                  }
-                  options={['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map(
-                    /* 星期名称与后端一致。 */ (day, index) => ({
-                      value: day,
-                      label: `星期${'一二三四五六日'[index]}`,
-                    }),
-                  )}
-                />
-              </label>
-            )}
-            {customCron && (
-              <label>
-                Cron
-                <Input
-                  value={schedule.cron || ''}
-                  onChange={
-                    /* 复杂表达式交由后端校验。 */ (event) => {
-                      setSchedule({ ...schedule, cron: event.target.value });
-                      preview.reset();
+              {customCron && (
+                <label>
+                  Cron
+                  <Input
+                    value={schedule.cron || ''}
+                    onChange={
+                      /* 复杂表达式交由后端校验。 */ (event) => {
+                        setSchedule({ ...schedule, cron: event.target.value });
+                        preview.reset();
+                      }
                     }
-                  }
-                />
-                <small>五段表达式；星期推荐 mon–sun，数字 0 表示周一。</small>
-              </label>
-            )}
-          </>
-        )}
-        {schedule.kind === 'interval' && (
-          <label>
-            间隔（分钟）
-            <InputNumber
-              min={1}
-              max={525600}
-              value={schedule.interval_minutes}
-              onChange={
-                /* 空输入恢复一分钟，避免隐式零间隔循环。 */ (value) =>
-                  setSchedule({ ...schedule, interval_minutes: value || 1 })
-              }
-            />
-          </label>
-        )}
-        {schedule.kind === 'once' && (
-          <label>
-            执行时间（包含偏移）
-            <Input
-              value={schedule.at || ''}
-              placeholder="2026-11-09T09:00:00+08:00"
-              onChange={
-                /* 使用带偏移ISO时间，避免浏览器时区歧义。 */ (event) =>
-                  setSchedule({ ...schedule, at: event.target.value })
-              }
-            />
-          </label>
-        )}
-        {schedule.kind === 'event' && (
-          <label>
-            同项目普通任务
-            <Select
-              aria-label="事件类型"
-              value={schedule.event}
-              onChange={
-                /* 自动化自身事件在后端过滤，不能组成递归链。 */ (event) =>
-                  setSchedule({ ...schedule, event })
-              }
-              options={[
-                { value: 'verification_failed', label: '执行结束且验收失败 / 异常' },
-                { value: 'completed', label: '执行完成' },
-              ]}
-            />
-          </label>
-        )}
-        {schedule.kind !== 'event' && (
-          <>
-            <Button
-              onClick={/* 预览不保存规则或执行任务。 */ () => preview.mutate(schedule)}
-              loading={preview.isPending}
-            >
-              预览执行时间
-            </Button>
-            {preview.error && <Alert type="error" title={errorMessage(preview.error)} />}
-            {preview.data && (
-              <ul className="automation-times">
-                {preview.data.items.map(
-                  /* 每个真实时区结果单独展示。 */ (time) => (
-                    <li key={time}>{timeLabel(time)}</li>
-                  ),
-                )}
-              </ul>
-            )}
-          </>
-        )}
+                  />
+                  <small>五段表达式；星期推荐 mon–sun，数字 0 表示周一。</small>
+                </label>
+              )}
+            </>
+          )}
+          {schedule.kind === 'interval' && (
+            <label>
+              间隔（分钟）
+              <InputNumber
+                min={1}
+                max={525600}
+                value={schedule.interval_minutes}
+                onChange={
+                  /* 空输入恢复一分钟，避免隐式零间隔循环。 */ (value) =>
+                    setSchedule({ ...schedule, interval_minutes: value || 1 })
+                }
+              />
+            </label>
+          )}
+          {schedule.kind === 'once' && (
+            <label>
+              执行时间（包含偏移）
+              <Input
+                value={schedule.at || ''}
+                placeholder="2026-11-09T09:00:00+08:00"
+                onChange={
+                  /* 使用带偏移ISO时间，避免浏览器时区歧义。 */ (event) =>
+                    setSchedule({ ...schedule, at: event.target.value })
+                }
+              />
+            </label>
+          )}
+          {schedule.kind === 'event' && (
+            <label>
+              同项目普通任务
+              <Select
+                aria-label="事件类型"
+                value={schedule.event}
+                onChange={
+                  /* 自动化自身事件在后端过滤，不能组成递归链。 */ (event) =>
+                    setSchedule({ ...schedule, event })
+                }
+                options={[
+                  { value: 'verification_failed', label: '执行结束且验收失败 / 异常' },
+                  { value: 'completed', label: '执行完成' },
+                ]}
+              />
+            </label>
+          )}
+          {schedule.kind !== 'event' && (
+            <>
+              <Button
+                onClick={/* 预览不保存规则或执行任务。 */ () => preview.mutate(schedule)}
+                loading={preview.isPending}
+              >
+                预览执行时间
+              </Button>
+              {preview.error && <Alert type="error" title={errorMessage(preview.error)} />}
+              {preview.data && (
+                <ul className="automation-times">
+                  {preview.data.items.map(
+                    /* 每个真实时区结果单独展示。 */ (time) => (
+                      <li key={time}>{timeLabel(time)}</li>
+                    ),
+                  )}
+                </ul>
+              )}
+            </>
+          )}
+        </fieldset>
         <details className="automation-advanced">
           <summary>高级设置</summary>
           <div className="automation-form">
@@ -601,6 +628,7 @@ function GrantDialog({
     <Modal
       title="审核持续授权"
       open
+      className="automation-grant"
       width={700}
       onCancel={onClose}
       footer={
@@ -625,7 +653,7 @@ function GrantDialog({
       )}
       {query.data && (
         <div className="automation-form">
-          <p>{query.data.path}</p>
+          <code className="automation-grant-path">{query.data.path}</code>
           <p>本机命令按当前用户权限执行。授权绑定规则版本、参数、目录及入口内容，可随时撤销。</p>
           <details>
             <summary>有效运行配置</summary>
@@ -694,9 +722,9 @@ function RuleHistory({
           <article key={fire.id}>
             <div>
               <span>{timeLabel(fire.scheduled_at, rule.definition.schedule.timezone)}</span>
-              <strong>{statusLabels[fire.status] || fire.status}</strong>
+              <strong className="automation-fire-state" data-status={fire.status}>{statusLabels[fire.status] || fire.status}</strong>
               {fire.validation_status && (
-                <span>
+                <span data-validation={fire.validation_status}>
                   {
                     (
                       {
@@ -810,11 +838,20 @@ export function AutomationsPage() {
     refresh();
   }
 
+  // 从详情发起的浮层挂在父抽屉内，继承层级和焦点边界；列表新建使用顶层抽屉。
+  const editor = editing !== undefined && (
+    <RuleEditor
+      rule={editing}
+      projects={options.data?.recent_projects || []}
+      onClose={/* 关闭保留已保存规则。 */ () => setEditing(undefined)}
+      onSaved={saved}
+    />
+  );
+
   return (
     <section className="page-section automations-page">
-      {modalContext}
-      <div className="automation-heading">
-        <h1>自动化</h1>
+      <header className="page-heading automation-heading">
+        <h1><ThunderboltOutlined className="page-emblem" aria-hidden />自动化</h1>
         <Button
           type="primary"
           icon={<PlusOutlined />}
@@ -828,7 +865,7 @@ export function AutomationsPage() {
         >
           新建自动化
         </Button>
-      </div>
+      </header>
       {(rules.error || (!selected && mutation.error) || options.error || read.error) && (
         <Alert
           type="error"
@@ -857,25 +894,32 @@ export function AutomationsPage() {
           {
             key: 'tasks',
             label: '任务',
+            icon: <CalendarOutlined aria-hidden />,
             children: (
               <div className="automation-rules" aria-label="自动化任务">
                 {rules.isPending && <Skeleton active paragraph={{ rows: 3 }} />}
                 {rules.data?.items.length === 0 && (
-                  <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有自动化任务" />
+                  <Empty image={<ClockCircleOutlined aria-hidden />} description="还没有自动化任务" />
                 )}
                 {!!rules.data?.items.length && (
                   <div className="automation-list-heading" aria-hidden="true">
                     <span>任务</span>
                     <span>触发计划</span>
+                    <span className="automation-next-heading">下次执行</span>
                     <span>状态</span>
                   </div>
                 )}
                 {rules.data?.items.map(
                   /* 点击只查看详情，开关独立控制启停。 */ (rule) => (
-                    <article key={rule.id} className="automation-rule">
+                    <article
+                      key={rule.id}
+                      className="automation-rule"
+                      data-state={rule.invalid_reason ? 'invalid' : rule.enabled ? 'enabled' : 'paused'}
+                    >
                       <button
                         className="automation-rule-open"
                         aria-label={'查看' + rule.definition.name}
+                        aria-describedby={`schedule-${rule.id} next-${rule.id}`}
                         onClick={
                           /* 新规则从概览打开。 */ () => {
                             setSelectedId(rule.id);
@@ -883,8 +927,8 @@ export function AutomationsPage() {
                           }
                         }
                       >
-                        <span className="automation-rule-icon">
-                          <ClockCircleOutlined />
+                        <span className="automation-rule-icon" aria-hidden>
+                          {scheduleIcons[rule.definition.schedule.kind]}
                         </span>
                         <span className="automation-rule-name">
                           <strong>{rule.definition.name}</strong>
@@ -899,7 +943,7 @@ export function AutomationsPage() {
                               rule.definition.task.workspace_id}
                           </small>
                         </span>
-                        <span className="automation-rule-schedule">
+                        <span id={'schedule-' + rule.id} className="automation-rule-schedule">
                           {scheduleLabel(rule.definition.schedule)}
                           <small>
                             {rule.definition.schedule.kind === 'event'
@@ -907,7 +951,13 @@ export function AutomationsPage() {
                               : rule.definition.schedule.timezone}
                           </small>
                         </span>
-                        <RightOutlined className="automation-rule-chevron" />
+                        <span id={'next-' + rule.id} className="automation-rule-next">
+                          {/* 列表复用详情的规则时区，只显示宿主确定的下一次执行时间。 */}
+                          {rule.enabled && !rule.invalid_reason && rule.next_at && rule.definition.schedule.kind !== 'event'
+                            ? <time dateTime={rule.next_at}>{timeLabel(rule.next_at, rule.definition.schedule.timezone)}</time>
+                            : '—'}
+                        </span>
+                        <RightOutlined className="automation-rule-chevron" aria-hidden />
                       </button>
                       <div className="automation-rule-state">
                         <span
@@ -922,7 +972,6 @@ export function AutomationsPage() {
                           {rule.invalid_reason ? '需处理' : rule.enabled ? '已启用' : '已暂停'}
                         </span>
                         <Switch
-                          size="small"
                           aria-label={'启用' + rule.definition.name}
                           checked={rule.enabled}
                           disabled={mutation.isPending}
@@ -940,6 +989,7 @@ export function AutomationsPage() {
           },
           {
             key: 'inbox',
+            icon: <BellOutlined aria-hidden />,
             label: (
               <span>
                 需要关注{unread > 0 && <span className="automation-unread">{unread}</span>}
@@ -950,7 +1000,7 @@ export function AutomationsPage() {
                 {inbox.isPending && <Skeleton active />}
                 {inbox.error && <Alert type="error" title={errorMessage(inbox.error)} />}
                 {inbox.data?.items.length === 0 && (
-                  <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂时没有通知" />
+                  <Empty image={<BellOutlined aria-hidden />} description="暂时没有通知" />
                 )}
                 {inbox.data?.items.map(
                   /* 已读仍可回看，进入原作业才标记已读。 */ (item) => (
@@ -989,6 +1039,8 @@ export function AutomationsPage() {
           },
         ]}
       />
+      <ForgeRules />
+      <TapdRules />
       <Drawer
         open={Boolean(selected)}
         title={selected?.definition.name}
@@ -999,9 +1051,11 @@ export function AutomationsPage() {
       >
         {selected && (
           <>
+            {modalContext}
             <div className="automation-detail-actions">
               <Button
                 type="primary"
+                icon={<PlayCircleOutlined aria-hidden />}
                 disabled={mutation.isPending}
                 onClick={
                   /* 试跑仍经过同一账本。 */ () =>
@@ -1010,7 +1064,7 @@ export function AutomationsPage() {
               >
                 立即运行
               </Button>
-              <Button onClick={/* 编辑不改变已存定义。 */ () => setEditing(selected)}>编辑</Button>
+              <Button icon={<EditOutlined aria-hidden />} onClick={/* 编辑不改变已存定义。 */ () => setEditing(selected)}>编辑</Button>
               <Dropdown
                 trigger={['click']}
                 menu={{
@@ -1121,25 +1175,19 @@ export function AutomationsPage() {
                 },
               ]}
             />
+            {editing && editor}
+            {granting && (
+              <GrantDialog
+                rule={granting}
+                allowed={Boolean(rules.data?.grants_allowed)}
+                onClose={/* 关闭不授予许可。 */ () => setGranting(null)}
+                onSaved={saved}
+              />
+            )}
           </>
         )}
       </Drawer>
-      {editing !== undefined && (
-        <RuleEditor
-          rule={editing}
-          projects={options.data?.recent_projects || []}
-          onClose={/* 关闭保留已保存规则。 */ () => setEditing(undefined)}
-          onSaved={saved}
-        />
-      )}
-      {granting && (
-        <GrantDialog
-          rule={granting}
-          allowed={Boolean(rules.data?.grants_allowed)}
-          onClose={/* 关闭不授予许可。 */ () => setGranting(null)}
-          onSaved={saved}
-        />
-      )}
+      {editing === null && editor}
     </section>
   );
 }

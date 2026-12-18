@@ -5,6 +5,7 @@ import random
 from statistics import mean
 from itertools import combinations
 from collections import Counter
+from agent_harness.providers.usage import cache_counts
 
 
 def quantile(values: list[float], probability: float) -> float | None:
@@ -61,19 +62,22 @@ def summarize(report: dict) -> dict:
                 "total_tokens_per_success": (tokens + consolidation_tokens) / successes if successes and total_complete else None})
         costs = [row.get("cost") for row in started]
         cost_complete = bool(costs) and all(cost and cost["complete"] for cost in costs)
-        known_cost = sum(cost["known_usd_picos"] for cost in costs if cost)
+        unit = "microcredits" if "limit_microcredits" in report.get("budget", {}) else "usd_picos"
+        known_cost = sum(cost[f"known_{unit}"] for cost in costs if cost)
         patch_passes = group["patch_passes"]
         definitions = {item["id"]: item for item in report["experiment"]["groups"]}
         group.update(executor=definitions[strategy]["executor"], context_policy=definitions[strategy]["context_policy"],
             patch_pass_rate=patch_passes / len(rows) if rows else None,
-            known_usd_picos=known_cost, cost_complete=cost_complete,
-            cost_per_delivery_usd_picos=known_cost / successes if cost_complete and successes else None,
-            cost_per_resolved_usd_picos=known_cost / patch_passes if cost_complete and patch_passes else None,
+            cost_complete=cost_complete,
             failures=dict(Counter(row.get("failure_type") or row.get("stop_reason") or "none" for row in rows if not row["success"])),
             summary_calls=sum(row.get("summary_calls", 0) for row in rows),
             compression_trials=sum(bool(row.get("compression_applied")) for row in rows),
             input_bytes_peak=max((row.get("input_bytes_peak", 0) for row in rows), default=0),
             context_limit_failures=sum(row.get("stop_reason") == "max_model_input_bytes" for row in rows))
+        if report.get("budget") or any(costs):
+            group[f"known_{unit}"] = known_cost
+            group[f"cost_per_delivery_{unit}"] = known_cost / successes if cost_complete and successes else None
+            group[f"cost_per_resolved_{unit}"] = known_cost / patch_passes if cost_complete and patch_passes else None
         for timer in ("agent_seconds", "preparation_seconds", "grading_seconds", "model_seconds", "tool_seconds"):
             measured = [row[timer] for row in rows if row.get(timer) is not None]
             group[timer + "_p50"] = quantile(measured, .5)
@@ -92,7 +96,11 @@ def summarize(report: dict) -> dict:
         group["usage"] = {key: sum(item.get(key, 0) for item in valid_usage) for key in
             ("prompt_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens", "completion_tokens", "total_tokens")}
         group["usage"]["reasoning_tokens"] = sum(item.get("completion_tokens_details", {}).get("reasoning_tokens", 0) for item in valid_usage)
-        group["cache_hit_ratio"] = group["usage"]["prompt_cache_hit_tokens"] / group["usage"]["prompt_tokens"] if group["usage"]["prompt_tokens"] else None
+        caches = [cache_counts(item) for item in valid_usage]
+        group["usage"]["prompt_cache_hit_tokens"] = sum(count[0] for count in caches if count is not None)
+        group["usage"]["prompt_cache_miss_tokens"] = sum(count[1] for count in caches if count is not None)
+        group["cache_hit_ratio"] = (group["usage"]["prompt_cache_hit_tokens"] / group["usage"]["prompt_tokens"]
+            if group["usage"]["prompt_tokens"] and all(count is not None for count in caches) else None)
         groups.append(group)
     context_pairs, patch_pairs = [], []
     comparable = [row for row in report["trials"] if not row.get("interrupted") and row.get("comparison_valid", True)]

@@ -1,0 +1,246 @@
+{
+  "good": [
+    2,
+    11,
+    16,
+    19,
+    22,
+    26,
+    32,
+    57,
+    60,
+    111,
+    136,
+    3,
+    36,
+    4,
+    8,
+    66,
+    64,
+    71,
+    88,
+    25,
+    35,
+    122,
+    33,
+    119,
+    87,
+    78,
+    116,
+    59,
+    103,
+    120
+  ],
+  "bad": [
+    [
+      29,
+      "django/db/models/expressions.py",
+      66,
+      78,
+      "把类型判定放在组合表达式时，F 引用尚未解析出字段，日期相减会漏掉 DurationField 分支，解析后仍按日期处理，日期条件和子查询下会报类型错误。"
+    ],
+    [
+      58,
+      "django/utils/autoreload.py",
+      224,
+      225,
+      "把所有 -X 选项都拼成 key=value，sys._xoptions 的布尔 True 表示无值标志，重启参数却多了 =True，不能原样传递。"
+    ],
+    [
+      1,
+      "django/utils/translation/trans_real.py",
+      46,
+      46,
+      "路径正则的重复次数没有上界，/de-simple-page-test/ 被识别成语言再回退到 de，普通含连字符的页面被当作语言前缀。"
+    ],
+    [
+      13,
+      "django/utils/translation/__init__.py",
+      204,
+      217,
+      "更改 locale 的大小写和分隔符转换没有修复 URL 入口。三段式 /en-latn-us/ 在路径识别时就失败，无法选中已配置的语言。"
+    ],
+    [
+      41,
+      "django/utils/translation/trans_real.py",
+      452,
+      453,
+      "只放宽已配置语言的查找，但三段 URL 在取语言前缀时就已被旧正则排除。/en-latn-us/ 仍然返回空而非配置的语言。"
+    ],
+    [
+      44,
+      "django/utils/translation/trans_real.py",
+      46,
+      46,
+      "使用 * 允许任意数量的连字符分段，会把 /de-simple-page-test/ 之类的普通页面当成语言并回退到 de。"
+    ],
+    [
+      28,
+      "django/db/models/expressions.py",
+      1302,
+      1303,
+      "CASE WHEN 中取反空集合是恒真条件，编译为空字符串却抛出 EmptyResultSet，使本应命中的 WHEN 分支被跳过。"
+    ],
+    [
+      42,
+      "lib/matplotlib/axes/_axes.py",
+      6893,
+      6893,
+      "只在直方图结束时请求再次缩放，未解决路径简化已丢掉微小峰值的问题。重新计算仍基于错误的数据范围，较小的阶梯峰会被截断。"
+    ],
+    [
+      114,
+      "lib/matplotlib/axes/_axes.py",
+      6740,
+      6740,
+      "改的是密度归一化分支。非堆叠 step 原本就会进入该分支，路径计算仍可能简化掉小峰值，自动缩放仍未覆盖完整数据。"
+    ],
+    [
+      61,
+      "lib/matplotlib/contour.py",
+      1471,
+      1472,
+      "对布尔输入统一传单个 0.5 等级，未区分填充图。contourf 需要至少两个边界，布尔填充图会抛 ValueError。"
+    ],
+    [
+      72,
+      "lib/matplotlib/contour.py",
+      1458,
+      1468,
+      "依赖原始输入的 dtype 属性识别布尔值，Python 嵌套列表没有 dtype，contour(z.tolist()) 仍使用多条数值等高线。"
+    ],
+    [
+      76,
+      "lib/matplotlib/contour.py",
+      1126,
+      1129,
+      "布尔数组直接把默认等级改成 [0.5]，在 contourf 也只提供一个边界，无法构建填充区间。"
+    ],
+    [
+      83,
+      "lib/matplotlib/contour.py",
+      1452,
+      1454,
+      "布尔 Z 的默认 self.levels 只含 0.5，对填充等高线同样生效。contourf 缺少两端边界，直接抛错。"
+    ],
+    [
+      91,
+      "lib/matplotlib/contour.py",
+      1132,
+      1136,
+      "生成单个布尔阈值的分支没有判断填充模式。contourf 在只收到一个等级时无法构建区间并抛出异常。"
+    ],
+    [
+      105,
+      "lib/matplotlib/contour.py",
+      1126,
+      1130,
+      "填充模式只使用首尾 0 和 1，遗漏 0.5 分界，真假值落在同一填充区间。"
+    ],
+    [
+      108,
+      "lib/matplotlib/contour.py",
+      1451,
+      1457,
+      "只接受 np.ndarray 布尔输入，等价的嵌套布尔列表不触发新的等级规则，仍产生普通数值默认等级。"
+    ],
+    [
+      141,
+      "lib/matplotlib/contour.py",
+      1452,
+      1457,
+      "在数组转换之前要求原始输入带 dtype，Python 布尔列表被漏掉，contour 得不到单条 0.5 等高线。"
+    ],
+    [
+      30,
+      "src/_pytest/logging.py",
+      345,
+      345,
+      "在跨测试阶段的 reset 中原地清空列表，setup 和 call 仍引用同一列表。清空或记录 call 日志会破坏通过 get_records 读取的 setup 历史。"
+    ],
+    [
+      54,
+      "sympy/printing/mathml.py",
+      369,
+      388,
+      "内容 MathML 的下标、上标分支直接返回表现节点，丢失外层 ci，含数字的符号不再是合法的内容标识节点。"
+    ],
+    [
+      70,
+      "sympy/core/assumptions.py",
+      191,
+      191,
+      "只限定整数必须有限，没有约束更宽的有理数集合。对无穷大，is_rational 仍无法推断为 False。"
+    ],
+    [
+      73,
+      "sympy/assumptions/ask.py",
+      1484,
+      1485,
+      "仅在 ask 谓词表里增加奇偶推导，未覆盖 Symbol.is_* 使用的核心假设系统，属性访问仍不能从偶数推出有限性。"
+    ],
+    [
+      93,
+      "sympy/assumptions/ask_generated.py",
+      25,
+      27,
+      "只修改生成的 ask 规则，未让核心属性系统获得有限性约束；is_finite 等属性走另一条推理路径，原始判定仍然失败。"
+    ],
+    [
+      132,
+      "sympy/core/assumptions.py",
+      190,
+      190,
+      "只添加偶数必须有限的单向约束，无法排除无穷大是整数的可能性，is_integer 仍返回未定。"
+    ],
+    [
+      6,
+      "sympy/printing/pycode.py",
+      237,
+      237,
+      "无条件给每个 Mod 结果加外层括号，单独打印 Mod(x, 2) 和 frac 的表达形式也被改写，破坏现有打印格式。"
+    ],
+    [
+      51,
+      "sympy/printing/pycode.py",
+      242,
+      243,
+      "只包住左操作数，没有把整个余数表达式放在负号下，-Mod(x,y) 仍按 (-x)%y 执行，数值可错误。"
+    ],
+    [
+      110,
+      "sympy/printing/pycode.py",
+      242,
+      244,
+      "分别处理取模的两个操作数，没有处理整个取模表达式与外层一元负号的结合，-Mod(x,y) 的生成代码仍先取负。"
+    ],
+    [
+      95,
+      "xarray/core/variable.py",
+      226,
+      230,
+      "按 values 自身的类型决定是否解包。用户对象的 values 恰好是数组时，仍会把标量对象展开成一维数据并破坏维数约束。"
+    ],
+    [
+      98,
+      "xarray/core/variable.py",
+      221,
+      222,
+      "新增开关只有赋值路径关闭，构造 Variable 时默认仍读取任意对象的 values。自定义标量含数组属性时会因维数不一致抛错。"
+    ],
+    [
+      101,
+      "xarray/core/variable.py",
+      223,
+      226,
+      "使用 values 的类型判定是否取值，使带有 ndarray 类型 values 的普通对象仍被拆成数组，标量构造维度不匹配。"
+    ],
+    [
+      118,
+      "xarray/core/variable.py",
+      858,
+      861,
+      "只在 __setitem__ 对 object 数组做转换，通用构造路径仍自动提取非数组对象的 values，自定义对象作为标量构造仍失败。"
+    ]
+  ]
+}

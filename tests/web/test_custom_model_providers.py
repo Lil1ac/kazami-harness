@@ -10,6 +10,7 @@ import pytest
 from pydantic import ValidationError
 
 from agent_harness.desktop.host import DesktopHost
+from agent_harness.config import load_config
 from agent_harness.desktop.storage import PreferenceStore
 from agent_harness.model_selection import CustomProvider
 from agent_harness.schemas import RunConfig
@@ -49,6 +50,40 @@ def sse(response, model="custom-actual") -> httpx.Response:
     return model_stream_response(200, json={
         "model": model, "choices": [{"message": response.message, "finish_reason": response.finish_reason}],
     })
+
+
+def test_ecnu_directory_and_per_model_probe(tmp_path, monkeypatch):
+    """使用临时宿主和虚构凭据验证目录用途、未知模型、目标模型探测及版本校验。"""
+    web = app_config(tmp_path, monkeypatch)
+    config = load_config()
+    provider = config.provider
+    version = config.custom_providers[provider].version
+    monkeypatch.setenv(config.api_key_env, "fixture-ecnu")
+    sent = []  # 记录实际请求的路径和模型，防止探测回落到默认模型。
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """验证 request 绑定同一地址和测试凭据，返回虚构模型目录或流式回执。"""
+        assert request.url.host == "chat.ecnu.edu.cn" and request.headers["authorization"] == "Bearer fixture-ecnu"
+        if request.method == "GET":
+            assert request.url.path == "/open/api/v1/models"
+            return httpx.Response(200, json={"data": [{"id": name} for name in ["ecnu-max", "ecnu-image", "new-id", "ecnu-max"]]})
+        body = json.loads(request.content)
+        sent.append(body["model"])
+        return sse(reply(call("harness_probe", value="ok")) if body.get("tools") else reply(text="OK"))
+
+    async def verify() -> None:
+        """从应用接口读取目录并测试次选模型；专用模型与过期版本均应在联网前被拒绝。"""
+        app = create_app(web, config, tmp_path / "runs", transport=httpx.MockTransport(respond))
+        url = f"/api/model-providers/{provider}"
+        async with app.router.lifespan_context(app), httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
+            result = await client.post(url + "/discover", json={"version": version})
+            assert result.json()["models"] == [{"id": "ecnu-max", "kind": "chat"}, {"id": "ecnu-image", "kind": "image"}, {"id": "new-id", "kind": "unknown"}]
+            assert (await client.post(url + "/discover", json={"version": "0" * 64})).status_code == 409
+            assert (await client.post(url + "/probe", json={"version": version, "requested_model": "ecnu-image"})).status_code == 422
+            assert (await client.post(url + "/probe", json={"version": version, "requested_model": "ecnu-max"})).json()["tools"] == "passed"
+            assert sent == ["ecnu-max", "ecnu-max"]
+
+    asyncio.run(verify())
 
 
 @pytest.mark.parametrize("address", [

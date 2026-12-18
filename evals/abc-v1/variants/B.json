@@ -1,0 +1,26 @@
+{
+  "archive": "2c0903e9dcdb12ea313ccb70b8f30ec42ebf0f839294f18db359c489ac744ea3",
+  "files": {
+    "src/agent_harness/context/builder.py": {
+      "after": "d1518584d0b7fedbd851a6f6c47953c09ca9dbdc426ccaad5bec39e2b4c14a07",
+      "before": "d28aa7bebde36efb898b43b45a85ccc070e80673557f3df5ddcacf00efa8c613"
+    },
+    "src/agent_harness/context/compression.py": {
+      "after": "047ceea4369421d82cbdedaf9ba3c4fda7f1f2c3721eb70239b19f42359c98f2",
+      "before": "d61bea0ba5553aeaed0f11df1f0d3603f7ce32cf41acca2b0f8c220e0c71b08d"
+    },
+    "src/agent_harness/context/read_checkpoint.py": {
+      "after": "e5eb2f9ed87127880714ce6c47f15055d1e4060376d9d9fe52e84aa5ccf234a6",
+      "before": null
+    },
+    "src/agent_harness/runtime/model_gateway.py": {
+      "after": "fc48c4fe28df2d59609937b9cad17009f79f6195c22f2e87e89c9e6dc8824baf",
+      "before": "c6c32050f0a6e159dcb5f9915068c6f5ef2f3e85bd9b901d522fb74588b476f2"
+    },
+    "tests/context/test_read_checkpoint.py": {
+      "after": "5c7bfb95d671332b23483bb0edd9777fffa5c8736231b9a90530f5b7a89fb082",
+      "before": null
+    }
+  },
+  "patch": "3dabb006fd3e84ff2f2696cb41f1a0904af91b39dad5bbf6345b940e84a85ae1"
+}

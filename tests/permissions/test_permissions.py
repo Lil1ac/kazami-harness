@@ -48,9 +48,37 @@ def decide(view: dict, action: str = "approve") -> dict:
 def test_policy_intersection(mode, name, host, expected) -> None:
     """验证 mode、name 与宿主 host 组合的 expected 判定；无文件或执行副作用。"""
     policy = PermissionPolicy(write=host, command=host)
-    assert evaluate(policy, mode, name) == expected
-    if name in {"write_file", "run_command"}:
-        assert evaluate(policy, mode, name, planning=True) == "deny"
+    operation = {"write_file": "write", "run_command": "command"}.get(name)
+    assert evaluate(policy, mode, operation) == expected
+    if operation is not None:
+        assert evaluate(policy, mode, operation, planning=True) == "deny"
+
+
+@pytest.mark.parametrize("operation", ["write", "command", "verification"])
+def test_tool_metadata_cannot_grant_mutations_in_readonly_modes(operation):
+    """即使插件误填运行模式，写入、命令及验收也不能在规划阶段或研究模式获得宿主授权。"""
+    policy = PermissionPolicy(write="allow", command="allow", verification="allow")
+    assert evaluate(policy, "research", operation, research_allowed=True) == "deny"
+    assert evaluate(policy, "workspace_edit", operation, planning=True, planning_allowed=True) == "deny"
+
+
+def test_approved_nonzero_exit_returns_error_to_model(tmp_path, monkeypatch) -> None:
+    """在 tmp_path 审批一次缺依赖命令；退出安全时模型收到真实错误，新命令仍须独立审批。"""
+    action = reply(call("run_command", argv=[sys.executable, "-c", "import harness_missing_dependency"]))
+    app, model, workspace = setup_app(tmp_path, monkeypatch, [
+        action, reply(call("run_command", argv=[sys.executable, "-c", "open('unexpected', 'w')"])),
+    ])
+
+    async def scenario():
+        """经 HTTP 接纳、批准并检查后续模型消息；不向真实平台提交请求。"""
+        async with app.router.lifespan_context(app), httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
+            first = await finished(client, await submit_run(client, json={"workspace_id": "files", "prompt": "初始化"}))
+            second = await finished(client, await submit_followup(client, f"/api/runs/{first['run_id']}/followups", json=decide(first)))
+            assert second["result"]["stop_reason"] == "action_approval"
+            assert len(model.requests) == 2
+            assert "ModuleNotFoundError" in json.dumps(model.requests[-1]["messages"])
+            assert not (workspace / "unexpected").exists()
+    asyncio.run(scenario())
 
 
 def test_command_approval_executes_frozen_action_once_and_preserves_budget(tmp_path, monkeypatch) -> None:
@@ -288,7 +316,14 @@ def test_unknown_action_after_storage_failure_is_not_replayed(tmp_path, monkeypa
         async with restarted.router.lifespan_context(restarted):
             store = PermissionStore(tmp_path / "records")
             assert store.get(body["action_decision"]["action_id"])["status"] == "unknown"
-            assert restarted.state.manager.jobs.paused
+            # 会话界面依赖这两个读接口。重启后原作业仍需人工核对，其他项目不受其阻塞。
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=restarted), base_url="http://localhost") as client:
+                queue = (await client.get("/api/jobs")).json()
+                assert not queue["paused"]
+                assert any(item["run_id"] == second["run_id"] and item["status"] == "needs_review" for item in queue["items"])
+                records = (await client.get(f"/api/runs/{first['run_id']}/permissions")).json()["items"]
+                assert any(item["id"] == body["action_decision"]["action_id"] and item["status"] == "unknown" for item in records)
+            assert any(record["status"] == "unknown" for record in restarted.state.manager.coordinator.records())
             assert not (workspace / "unknown.txt").exists() and len(new_model.requests) == 0
         assert len(model.requests) == 1
     asyncio.run(scenario())

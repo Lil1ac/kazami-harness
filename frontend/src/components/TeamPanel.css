@@ -6,7 +6,11 @@
 .team-panel small, .team-panel header span { color: var(--muted); }
 .team-panel code, .team-panel p { overflow-wrap: anywhere; margin: 0; }
 .team-members details a { display: block; margin-block: 6px; }
-.team-mailbox article { padding-block: 10px; }
+.team-mailbox article { padding: 12px 14px; border-radius: 12px; background: var(--raised); }
+.team-mailbox article + article { margin-top: 10px; }
+.team-members article > strong, .team-tasks article > strong { font-size: 14px; }
+.team-members details summary { cursor: pointer; color: var(--muted); padding: 6px 0; }
+.team-panel small { font-size: 12px; line-height: 1.6; }
 .team-mailbox p { white-space: pre-wrap; }
 .team-message-form { display: grid; gap: 10px; }
 .team-message-form > div:last-child { display: flex; gap: 8px; flex-wrap: wrap; }

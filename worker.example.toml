@@ -1,0 +1,29 @@
+# 复制为 worker.local.toml，按所在目录解析路径。专用工作树目录、--runs-dir 及各项目不能嵌套。
+worktrees_root = ".runtime/worker-trees"
+# 全部运行和集成作业共用并发槽位，按执行节点的资源调整。
+max_concurrent_runs = 2
+# 主模型与辅助角色共享的并发请求数。
+max_model_requests = 2
+# 含构建、验收在内的并发子进程数。
+max_processes = 4
+
+[[projects]]
+# 项目编号对应工单与队列记录。更换仓库时请用新的节点数据目录。
+id = "form"
+# 工作台展示名。
+label = "表单服务"
+# 改为节点上已经检出的 Git 仓库。源目录不挂载到执行容器。
+path = "../form"
+# 可选的项目回归。以下示例假设仓库包含 unittest 用例，镜像内已有全部依赖。
+test_argv = ["python", "-m", "unittest", "discover"]
+# 每次测试的超时秒数，整体仍受运行时限约束。
+test_timeout_seconds = 30.0
+# 默认仅报告验收失败，不自动提交新一轮。
+issue_auto_repair = false
+# 连续达到该次数的同类失败交回人工，允许 2 或 3。
+issue_repeat_limit = 2
+
+[projects.issue_argv]
+# 改为实际存在的稳定断言，检查名供行为匹配与接单规则分别授权。
+"编辑态" = ["python", "check.py", "editable"]
+"只读态" = ["python", "check.py", "readonly"]

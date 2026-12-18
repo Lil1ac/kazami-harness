@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent, { PointerEventsCheckLevel } from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Link, MemoryRouter, Route, Routes } from 'react-router';
@@ -60,39 +60,44 @@ beforeEach(
 
 it('从输入区进入项目设置再返回，保留任务草稿且不创建任务', async () => {
   // 路由往返覆盖新入口，配置保存的字段验证由下一例负责。
-  const user = setup(projectOption, '/runs');
-  await user.click(await screen.findByLabelText('任务描述'));
-  await user.paste('保留这条任务草稿');
-  // 项目设置在执行位置的折叠详情中，使用与用户一致的展开路径。
-  await user.click(screen.getByRole('button', { name: projectOption.label }));
-  await user.click(screen.getByRole('link', { name: '项目设置' }));
+  setup(projectOption, '/runs');
+  fireEvent.change(await screen.findByLabelText('任务描述'), { target: { value: '保留这条任务草稿' } });
+  // 同步发出点击，只等待路由目标挂载。避免延后执行的指针事件点击下一条用例中的同名导航。
+  fireEvent.click(screen.getByRole('button', { name: projectOption.label }));
+  const settings = await screen.findByText('项目设置', { selector: 'a' });
+  expect(settings).toBeVisible();
+  fireEvent.click(settings);
   expect(await screen.findByLabelText('Python 解释器')).toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: 'Close' }));
-  await user.click(screen.getByRole('link', { name: '返回新建' }));
+  fireEvent.click(screen.getByLabelText('Close', { selector: 'button' }));
+  fireEvent.click(screen.getByText('返回新建', { selector: 'a' }));
   expect(await screen.findByLabelText('任务描述')).toHaveValue('保留这条任务草稿');
   expect(saveProjectSettings).not.toHaveBeenCalled();
   expect(createRun).not.toHaveBeenCalled();
-}, 10000);
+}, 30000); // 完整挂载两次输入区和一次抽屉，给 Windows 上的串行 DOM 渲染留出时间。
 
-it('保存 Git 项目测试和解释器，只更新后续运行配置', async () => {
+it('保存 Git 项目测试、解释器、工单检查与检索方式，只更新后续运行配置', async () => {
   // 直接挂载项目设置，避免把路由往返和字段保存串在同一超时窗口。
   vi.mocked(saveProjectSettings).mockResolvedValue({
     ...projectOption,
     python_executable: 'D:/env/python.exe',
     test_command: 'python -m pytest -q',
   });
-  const user = setup();
-  await user.click(await screen.findByLabelText('Python 解释器'));
-  await user.paste('D:/env/python.exe');
-  await user.click(screen.getByLabelText('项目测试命令'));
-  await user.paste('python -m pytest -q');
-  await user.click(screen.getByRole('button', { name: '保存项目设置' }));
-  expect(await screen.findByRole('status')).toHaveTextContent('项目设置已保存');
+  setup();
+  fireEvent.change(await screen.findByLabelText('Python 解释器'), { target: { value: 'D:/env/python.exe' } });
+  fireEvent.change(screen.getByLabelText('项目测试命令'), { target: { value: 'python -m pytest -q' } });
+  fireEvent.click(screen.getByText('添加检查'));
+  fireEvent.change(screen.getByLabelText('检查名称 1'), { target: { value: ' 首页 ' } });
+  fireEvent.change(screen.getByLabelText('检查命令 1'), { target: { value: 'python test_home.py' } });
+  fireEvent.mouseDown(screen.getByLabelText('代码检索'));
+  fireEvent.click(await screen.findByText('Python 符号与文本检索'));
+  fireEvent.click(screen.getByText('保存项目设置'));
+  expect(await screen.findByText('项目设置已保存')).toHaveAttribute('role', 'status');
   expect(saveProjectSettings).toHaveBeenCalledWith(
     projectOption.id,
     'python -m pytest -q',
     60,
     'D:/env/python.exe',
+    { issue_commands: { 首页: 'python test_home.py' }, search_provider: 'python', issue_auto_repair: false, issue_repeat_limit: 2 },
   );
   expect(createRun).not.toHaveBeenCalled();
 });

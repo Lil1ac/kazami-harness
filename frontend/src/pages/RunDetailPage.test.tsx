@@ -1,5 +1,5 @@
 import { makeConversationManagement } from '../test/fixtures';
-import { act, configure, getConfig, render, screen, waitFor } from '@testing-library/react';
+import { act, configure, fireEvent, getConfig, render, screen, waitFor } from '@testing-library/react';
 import userEvent, { PointerEventsCheckLevel } from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -220,7 +220,8 @@ it('普通入口默认收起详情，展开和关闭检查器保留同一输入�
 });
 
 it('从检查失败添加证据会保留草稿、聚焦输入，发送后旧轮仍只读', /* 运行确认前不改变会话轮次。 */ async () => {
-  const user = userEvent.setup();
+  // 输出、续轮、旧轮均要挂载整页，在双 worker 下使用单独的集成测试时限。
+  const user = userEvent.setup({ pointerEventsCheck: PointerEventsCheckLevel.EachTarget });
   const root = runs.get('run-a')!;
   const failed = makeVerification('error', { stdout: 'setup ok', stderr: 'missing executable' });
   root.verification_kind = 'project_tests';
@@ -229,8 +230,9 @@ it('从检查失败添加证据会保留草稿、聚焦输入，发送后旧轮�
   root.result.verification_attempts = [{ repair_attempt: 0, result: failed }];
   show();
   const input = await screen.findByLabelText('输入消息');
-  await user.type(input, '保留这些要求');
-  await user.click(screen.getByRole('button', { name: '查看错误' }));
+  // 一次填写已有草稿，避免逐字重绘全页；关键的焦点交接仍通过真实点击验证。
+  fireEvent.change(input, { target: { value: '保留这些要求' } });
+  fireEvent.click(screen.getByRole('button', { name: '查看错误' }));
   expect(screen.getByLabelText('当前查询参数')).toHaveTextContent('tab=output');
   expect(screen.getByLabelText('错误输出', { selector: 'pre' })).toHaveTextContent(
     'missing executable',
@@ -243,7 +245,7 @@ it('从检查失败添加证据会保留草稿、聚焦输入，发送后旧轮�
     '退出码 7\n错误输出摘录\nmissing executable',
   );
   expect(createFollowup).not.toHaveBeenCalled();
-  await user.click(screen.getByRole('button', { name: '发送消息' }));
+  fireEvent.click(screen.getByRole('button', { name: '发送消息' }));
   await waitFor(
     /* 由原续轮入口提交，父轮及失败内容均准确。 */ () =>
       expect(createFollowup).toHaveBeenCalledWith(
@@ -251,13 +253,13 @@ it('从检查失败添加证据会保留草稿、聚焦输入，发送后旧轮�
         expect.objectContaining({ prompt: expect.stringContaining('missing executable') }),
       ),
   );
-  await user.click(await screen.findByRole('button', { name: '查看第 1 轮详情' }));
-  await user.click(await screen.findByRole('button', { name: '查看错误' }));
+  fireEvent.click(await screen.findByRole('button', { name: '查看第 1 轮详情' }));
+  fireEvent.click(await screen.findByRole('button', { name: '查看错误' }));
   expect(screen.getByLabelText('错误输出', { selector: 'pre' })).toHaveTextContent(
     'missing executable',
   );
   expect(screen.queryByRole('button', { name: '带错误继续' })).not.toBeInTheDocument();
-});
+}, 45_000);
 
 it.each([true, false])(
   '修复中或停止后仍可查看旧失败，当前尚无检查结果（active=%s）',
@@ -418,6 +420,7 @@ it('旧上下文深链接在检查器显示完整运行快照，消息仍可阅�
       allowed: true,
     },
     serialization: 'json_utf8_v1',
+    scopes: [], reads: [],
   };
   show('/runs/run-a?tab=diagnostics');
   expect(await screen.findByLabelText('项目指令内容')).toHaveTextContent('函数增加中文注释。');

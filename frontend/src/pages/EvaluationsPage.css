@@ -1,13 +1,441 @@
-.evaluations { max-width: 1200px; margin: 0 auto; padding: 24px; }
-.evaluation-table { overflow-x: auto; }
-.evaluation-table table { width: 100%; border-collapse: collapse; text-align: left; white-space: nowrap; }
-.evaluation-table th, .evaluation-table td { padding: 12px; border-bottom: 1px solid var(--border-color, #ddd); }
-.evaluation-table th[scope="row"] { font-weight: 500; }
-.evaluation-budget { display: flex; flex-wrap: wrap; gap: 12px 28px; padding: 16px 0; }
-.evaluation-budget dt { font-size: 0.875rem; }
-.evaluation-budget dd { margin: 4px 0 0; font-variant-numeric: tabular-nums; }
-.evaluations article, .evaluations details { padding: 16px 0; border-bottom: 1px solid var(--border-color, #ddd); }
-.evaluations summary { cursor: pointer; }
-.evaluations pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-.evaluations code { overflow-wrap: anywhere; }
-@media (max-width: 600px) { .evaluations { padding: 12px; } }
+/* 评测三个入口共用阅读宽度。按正文实际宽度调整行列，兼顾桌面分屏和手机。 */
+.evaluations {
+  --evaluation-gutter: clamp(14px, 2vw, 24px);
+  min-width: 0;
+  max-width: 1120px;
+  margin-inline: auto;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  container: evaluation / inline-size;
+}
+
+.evaluation-heading,
+.evaluation-heading nav,
+.evaluation-filters,
+.version-filters,
+.study-actions,
+.version-case > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.evaluation-heading { margin-bottom: 24px; gap: 12px 16px; }
+.evaluation-heading :is(h1, h2),
+.evaluation-filters h2,
+.version-filters h2 { margin: 0; }
+.evaluation-index .evaluation-heading { justify-content: space-between; }
+.evaluation-heading nav a,
+.study-actions button,
+.version-filters select,
+.evaluation-filters select,
+.evaluation-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 36px;
+  max-width: 100%;
+  padding: 7px 12px;
+  border: 1px solid var(--strong-line);
+  background: var(--surface);
+  border-radius: 9px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.evaluation-heading nav .anticon { color: var(--accent); font-size: 15px; }
+.evaluation-heading nav a:hover,
+.study-actions button:enabled:hover,
+.version-filters select:hover,
+.evaluation-filters select:hover,
+.evaluation-search:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.evaluation-search { color: var(--muted); font-weight: 400; }
+.evaluation-search:focus-within {
+  color: var(--accent);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.evaluations .evaluation-search input[type='search'] {
+  min-width: 0;
+  width: 100%;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  border: 0;
+  outline: 0;
+  box-shadow: none;
+  color: var(--text);
+  font: inherit;
+}
+.evaluation-search input::placeholder { color: var(--subtle); }
+
+.evaluation-library,
+.evaluation-index > .evaluation-empty,
+.evaluation-budget,
+.evaluation-table {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-panel);
+  min-width: 0;
+}
+.evaluation-filters { padding: 16px var(--evaluation-gutter); }
+.evaluation-filters h2 { margin-right: auto; }
+.evaluation-filters h2 small {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 6px;
+  margin-left: 4px;
+  background: var(--raised);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 550;
+  vertical-align: 1px;
+}
+.evaluation-filters .evaluation-search { flex: 0 1 258px; }
+.evaluation-filters select { cursor: pointer; }
+.evaluation-list { margin: 0; padding: 0; list-style: none; }
+.evaluation-list li + li { border-top: 1px solid var(--line); }
+
+.evaluation-row {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) minmax(112px, 0.34fr) 100px 130px 14px;
+  align-items: center;
+  gap: 16px;
+  min-height: 82px;
+  padding: 15px var(--evaluation-gutter);
+  color: var(--text);
+}
+.evaluation-columns {
+  min-height: 0;
+  padding-block: 9px;
+  border-block: 1px solid var(--line);
+  color: var(--muted);
+  background: var(--raised);
+  font-size: 12px;
+  font-weight: 500;
+}
+.evaluation-columns > :first-child { grid-column: span 2; }
+.evaluation-list li:last-child a { border-radius: 0 0 var(--radius-panel) var(--radius-panel); }
+.evaluation-list .evaluation-row:is(:hover, :focus-visible) { background: var(--raised); }
+.evaluation-list .evaluation-row:is(:hover, :focus-visible) :is(strong, .evaluation-row-arrow) {
+  color: var(--accent);
+}
+
+.evaluation-file-icon,
+.evaluation-empty > .anticon {
+  display: inline-grid;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 18px;
+  border-radius: 11px;
+}
+.evaluation-identity { display: grid; gap: 4px; min-width: 0; }
+.evaluation-identity strong { font-size: 15px; line-height: 1.5; font-weight: 600; }
+.evaluation-identity > span,
+.evaluation-row time,
+.evaluation-row-arrow,
+.evaluation-metadata,
+.evaluation-empty p,
+.evaluation-empty-trials,
+.evaluation-progress {
+  color: var(--muted);
+}
+.evaluation-row time,
+.evaluation-row > .evaluation-metadata,
+.evaluation-identity > span,
+.evaluation-progress { font-size: 12px; }
+.evaluation-identity > .evaluation-quality { color: var(--warning); }
+.evaluation-progress { display: grid; gap: 7px; justify-items: start; }
+
+/* 试次完成进度与交付成功率各用自己所属列的文字说明，未知比例不画条。 */
+.evaluation-progress progress,
+.evaluation-success meter {
+  display: block;
+  appearance: none;
+  width: 100%;
+  max-width: 114px;
+  height: 5px;
+  background: var(--line);
+  border-radius: 8px;
+  border: 0;
+  overflow: hidden;
+  accent-color: var(--accent);
+}
+.evaluation-progress progress::-webkit-progress-bar,
+.evaluation-success meter::-webkit-meter-bar {
+  border: 0;
+  border-radius: 8px;
+  background: var(--line);
+}
+.evaluation-progress progress::-webkit-progress-value,
+.evaluation-success meter::-webkit-meter-optimum-value {
+  border-radius: 8px;
+  background: var(--accent);
+}
+.evaluation-progress progress::-moz-progress-bar { background: var(--accent); }
+.evaluation-success meter::-moz-meter-bar { background: var(--accent); }
+.evaluation-success meter { margin: 5px 0 0 auto; max-width: 78px; }
+
+.evaluation-state {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 6px;
+  color: var(--muted);
+  background: var(--raised);
+  font-size: 12px;
+  white-space: nowrap;
+  font-weight: 500;
+  padding: 4px 8px;
+  border-radius: 7px;
+}
+.evaluation-state::before {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  content: '';
+}
+.evaluation-state:is([data-state='completed'], [data-state='preflight_passed']) {
+  color: var(--success);
+  background: var(--success-soft);
+}
+.evaluation-state:is([data-state='stopped'], [data-state='incomplete']) {
+  color: var(--warning);
+  background: var(--warning-soft);
+}
+.evaluation-state[data-state='preflight_failed'] { color: var(--danger); background: var(--danger-soft); }
+
+.evaluation-empty,
+.lab .lab-empty {
+  display: grid;
+  justify-items: center;
+  gap: 9px;
+  padding: clamp(52px, 8vw, 96px) 16px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 14px;
+}
+.evaluation-empty h2,
+.evaluation-empty p { margin: 0; }
+.evaluation-empty h2 { color: var(--text); font-size: 18px; }
+.evaluation-empty > .anticon,
+.lab .lab-empty > .anticon {
+  display: inline-grid;
+  place-items: center;
+  height: 56px;
+  width: 56px;
+  margin-bottom: 14px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 9px var(--raised);
+  font-size: 25px;
+  border-radius: 17px;
+}
+.evaluation-empty code { padding: 3px 6px; border-radius: 5px; background: var(--code-bg); }
+
+/* 从报告、研究、回放返回时，入口保持相同起点。 */
+.evaluations .evaluation-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding-block: 4px;
+  margin-bottom: 14px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.evaluations .evaluation-back:hover { color: var(--accent); }
+.evaluation-report .evaluation-heading { margin-bottom: 10px; }
+.evaluation-report .evaluation-heading:has(h2),
+.evaluation-report > h2,
+.evaluation-versions > section > h3 {
+  margin: 30px 0 14px;
+}
+.evaluation-report > h2,
+.evaluation-report .evaluation-heading h2,
+.version-filters h2 { font-size: 18px; }
+.evaluation-report .evaluation-heading:has(h1) .study-actions { margin-left: auto; }
+.evaluation-report p { line-height: 1.75; margin-block: 7px 10px; }
+.evaluation-report > .evaluation-metadata { margin-bottom: 18px; font-size: 13px; }
+.evaluation-report a:not(.evaluation-back) {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-color: var(--strong-line);
+  text-underline-offset: 4px;
+}
+.evaluation-report a:not(.evaluation-back):hover { text-decoration-color: currentColor; }
+.evaluation-report :is(.evaluation-heading, .study-actions) a:not(.evaluation-back) {
+  text-decoration: none;
+  font-size: 13px;
+  padding: 4px 8px;
+  border-radius: 7px;
+}
+.evaluation-report :is(.evaluation-heading, .study-actions) a:hover { background: var(--accent-soft); }
+.evaluations p:is([role='status'], [role='alert']) {
+  padding: 12px 15px;
+  border-radius: 10px;
+  background: var(--raised);
+}
+.evaluation-report > [role='status'] { color: var(--warning); background: var(--warning-soft); }
+.evaluations p[role='alert'] { color: var(--danger); background: var(--danger-soft); }
+.evaluations .evaluation-empty p[role='status'] { padding: 0; background: none; }
+.evaluations p.evaluation-loading[role='status'] {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  padding: 28px;
+  color: var(--muted);
+}
+
+/* 指标名称固定在左侧，横向滚动保留在各自表区内。 */
+.evaluation-table {
+  overflow: auto;
+  margin-block: 14px 18px;
+}
+.evaluation-table table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  text-align: left;
+  white-space: nowrap;
+}
+.evaluation-table :is(th, td) {
+  padding: 13px 16px;
+  line-height: 1.55;
+  font-size: 13px;
+  vertical-align: middle;
+}
+.evaluation-table thead th {
+  background: var(--raised);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  border-bottom: 1px solid var(--line);
+}
+.evaluation-table tbody tr + tr > * { border-top: 1px solid var(--line); }
+.evaluation-table tr > :first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  min-width: 9em;
+  max-width: min(38cqi, 240px);
+  box-shadow: 1px 0 0 var(--line);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.evaluation-table tbody tr > :first-child { background: var(--surface); font-weight: 600; }
+.evaluation-table tbody tr:hover > * { background: var(--raised); }
+.evaluation-metrics tr > :not(:first-child) { text-align: right; }
+.evaluation-budget {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 166px), 1fr));
+  gap: 16px 0;
+  margin: 20px 0;
+  padding: 19px 0;
+}
+.evaluation-budget > div { padding-inline: var(--evaluation-gutter); border-inline-start: 1px solid var(--line); }
+.evaluation-budget > div:first-child { border: 0; }
+.evaluation-budget dt { color: var(--muted); font-size: 12px; }
+.evaluation-budget dd { margin: 7px 0 0; font-size: 15px; font-weight: 600; line-height: 1.6; }
+
+.evaluation-report details { padding: 10px 0; border-bottom: 1px solid var(--line); scroll-margin-top: 14px; }
+.evaluation-report summary { padding-block: 4px; cursor: pointer; font-weight: 550; line-height: 1.65; }
+.evaluation-report summary::marker { color: var(--muted); }
+.evaluation-report summary:hover { color: var(--accent); }
+.evaluation-report details[open] > summary { margin-bottom: 10px; }
+.evaluation-report details details { margin-left: 12px; }
+.evaluation-report > details,
+.evaluation-versions > section > details {
+  padding: 11px var(--evaluation-gutter);
+  background: var(--surface);
+}
+.evaluation-report > :not(details) + details,
+.evaluation-versions > section > :not(details) + details {
+  border-top-left-radius: 12px;
+  border-top-right-radius: 12px;
+}
+.evaluation-report > details:not(:has(+ details)),
+.evaluation-versions > section > details:not(:has(+ details)) {
+  border-bottom-left-radius: 12px;
+  border-bottom-right-radius: 12px;
+}
+.evaluation-report details:target {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.evaluation-report .evaluation-trial:is([data-grade='error'], [data-grade='failed']) > summary::marker {
+  color: var(--danger);
+}
+.evaluation-report .evaluation-trial[data-grade='passed'] > summary::marker { color: var(--success); }
+.evaluation-report pre {
+  max-height: 24rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--code-bg);
+}
+.evaluation-report :is(pre, code), .evaluation-empty code { font-family: var(--code); }
+.evaluation-report details > div:has(> table) { max-width: 100%; overflow-x: auto; }
+
+/* 主例与相邻行为按内容宽度换行，窄屏保留两种判定。 */
+.evaluation-pair { margin-block: 12px; padding: 12px 16px; border-radius: 10px; background: var(--raised); }
+.evaluation-pair dl { display: flex; flex-wrap: wrap; gap: 8px 40px; margin: 0; }
+.evaluation-pair dl > div { display: flex; gap: 12px; align-items: baseline; }
+.evaluation-pair dt { color: var(--muted); white-space: nowrap; }
+.evaluation-pair dd { margin: 0; }
+.evaluation-pair [data-result='passed'] { color: var(--success); }
+.evaluation-pair :is([data-result='failed'], [data-result='error']) { color: var(--danger); }
+.evaluation-pair .evaluation-metadata { font-size: 13px; margin-bottom: 0; }
+
+/* 各研究独立展示。报告先给可公开的指标，未解封的内容由各研究组件控制。 */
+.evaluation-versions > section + section { margin-top: 32px; border-top: 1px solid var(--strong-line); }
+.version-filters { justify-content: space-between; margin: 26px 0 12px; }
+.study-actions span { color: var(--muted); margin-right: 4px; }
+.study-actions button:disabled { opacity: .55; }
+.version-case > summary b { margin-right: auto; }
+.version-case > summary::before { content: '▸'; color: var(--muted); }
+.version-case[open] > summary::before { transform: rotate(90deg); }
+.version-case > summary span { font-size: 13px; }
+.evaluation-versions .evaluation-budget dd { font-size: 20px; }
+
+@container evaluation (max-width: 790px) {
+  .evaluation-row { grid-template-columns: minmax(0, 1fr) 108px 88px auto; gap: 7px 14px; }
+  .evaluation-row .evaluation-file-icon,
+  .evaluation-columns,
+  .evaluation-row .evaluation-row-arrow { display: none; }
+  .evaluation-filters { border-bottom: 1px solid var(--line); }
+  .evaluation-heading:has(h2) h2 { flex: 1 1 100%; }
+  .evaluation-report .evaluation-heading:has(h1) .study-actions { margin-left: 0; }
+}
+
+@container evaluation (max-width: 590px) {
+  .evaluation-row { grid-template-columns: minmax(0, 1fr) auto; padding: 16px 14px; }
+  .evaluation-row .evaluation-state { grid-area: 1 / 2; justify-self: end; }
+  .evaluation-row .evaluation-progress { width: min(110px, 100%); }
+  .evaluation-row .evaluation-metadata { visibility: hidden; }
+  .evaluation-row time { text-align: right; }
+  .evaluation-filters h2 { flex-basis: 100%; }
+  .evaluation-filters .evaluation-search { flex: 1 1 108px; }
+  .evaluation-heading nav a { font-size: 12px; padding-inline: 9px; }
+  .evaluation-table :is(td, th) { padding: 10px 12px; }
+  .evaluation-table tr > :first-child { min-width: 7.5em; max-width: 40cqi; }
+  .evaluation-budget { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .evaluation-budget > div:nth-child(odd) { border-inline-start: 0; }
+  .evaluation-versions .evaluation-budget dd { font-size: 17px; }
+  .version-case > summary { gap: 5px 10px; }
+  .version-case > summary b { width: calc(100% - 26px); }
+  .version-case > summary span:first-of-type { margin-left: 19px; }
+}

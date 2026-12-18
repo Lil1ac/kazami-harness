@@ -1,0 +1,664 @@
+diff --git a/src/agent_harness/runtime/agent.py b/src/agent_harness/runtime/agent.py
+--- a/src/agent_harness/runtime/agent.py
++++ b/src/agent_harness/runtime/agent.py
+@@ -131,6 +131,8 @@
+         check = getattr(session.executor, "delivery_feedback", None)
+         if check and not session.turn.handoff:
+             feedback = await check()
++            if feedback and getattr(session.executor, "delivery", None) is not None:
++                session.progress.refresh_delivery(session.executor.delivery.fact, feedback)
+             if feedback and self.remaining_model_turns > 0 and feedback != session.previous_delivery_feedback:
+                 session.previous_delivery_feedback = feedback
+                 session.append({"role": "user", "content": feedback}, "pipeline_feedback")
+@@ -139,7 +141,7 @@
+                 # 模型自称完成不能覆盖入口证明；没有纠正余量时保留原答复及宿主判断。
+                 session.context.result.final_answer = "未完成交付。" + feedback + "\n" + answer
+                 session.progress.phase = "blocked"
+-                session.progress.publish(session, Remaining.capture(session), "no_progress")
++                session.progress.publish(session, Remaining.capture(session), "entry_unverified")
+                 raise AgentStopped("failed", "entry_unverified")
+         if session.turn.handoff and session.turn.root_handoff_facts is not None:
+             answer = finish_root_handoff(session, answer)
+diff --git a/src/agent_harness/runtime/delivery_budget.py b/src/agent_harness/runtime/delivery_budget.py
+new file mode 100644
+--- /dev/null
++++ b/src/agent_harness/runtime/delivery_budget.py
+@@ -0,0 +1,85 @@
++"""根据仓库已公开的入口回执安排复验，调度器不读取源码、不执行命令，也不裁决交付成功。"""
++
++from __future__ import annotations
++
++from dataclasses import dataclass
++import re
++from typing import TYPE_CHECKING
++
++from agent_harness.tools.command import RunCommandArguments
++
++if TYPE_CHECKING:
++    from agent_harness.providers.base import ToolCall
++    from agent_harness.runtime.progress import Progress, Remaining
++
++
++def _digest(value: object) -> str | None:
++    """只允许 value 中的标准小写 SHA-256 进入进度事件；缺失或非摘要值返回 None。"""
++    return value if isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) else None
++
++
++@dataclass(frozen=True)
++class DeliverySnapshot:
++    """分开记录最近一次入口尝试和已经绑定到当前补丁的证明。只引用仓库现有采样。"""
++
++    state: str  # 当前阻塞步骤或验证结果；不由模型的完成声明推导。
++    baseline_script_sha256: str | None  # 最近登记脚本的摘要；不表示该脚本能复现缺陷。
++    entry_patch_sha256: str | None  # 最近提交给入口的候选摘要；编辑后可能已经过期。
++    verified_sha256: str | None  # 仅宿主确认本次选中文件、入口与风险检查均通过时存在。
++    candidate_checked_at: int | None  # 差异路径最近成功采样时的工具序号；未知时留空。
++
++    @classmethod
++    def capture(cls, progress: Progress, fact: dict) -> DeliverySnapshot:
++        """用 progress 的差异核对结果与仓库 fact 返回快照；不触发新采样或补跑复验。"""
++        baseline = fact.get("baseline") or {}
++        script = _digest(baseline.get("script_sha256"))
++        attempted = _digest(fact.get("patch_sha256"))
++        verified = _digest(progress.verified_sha)
++        if not baseline:
++            state = "baseline_missing"
++        elif baseline.get("status") != "failed" or fact.get("next_action"):
++            state = "baseline_invalid"
++        elif progress.entry == "candidate_changed":
++            state = "candidate_changed"
++        elif (fact.get("comparison") or {}).get("status") in {"regression", "inconclusive"}:
++            state = "comparison_blocked"
++        elif fact.get("coverage_review"):
++            state = "coverage_blocked"
++        elif verified and verified == attempted and progress.entry == fact.get("status") == "verified":
++            state = "verified"
++        elif progress.entry == "verified":
++            # 宿主可能留出一轮补充观察。没有终态摘要时，既不催促重验，也不标记成功。
++            state = "review_pending"
++        elif fact.get("candidate") and not progress.selection_rewritten(fact.get("selected", [])):
++            state = "verify_failed"
++        elif progress.candidate == "source":
++            state = "verify_pending"
++        else:
++            state = "edit_needed"
++        checked = progress.scanned_at if progress.scanned_at and progress.candidate != "unknown" else None
++        return cls(state, script, attempted, verified if state == "verified" else None, checked)
++
++    def reservation(self, budget: Remaining) -> int:
++        """按当前 budget 返回建议留给原入口的次数，最多一次；仅对存在冻结脚本的待验状态生效。"""
++        return int(self.state in {"verify_pending", "candidate_changed"}
++                   and self.baseline_script_sha256 is not None and budget.close_reason is None)
++
++    def fields(self) -> dict:
++        """返回事件与收尾共用的最小证据，不包含路径、脚本、工具实参或自由文本。"""
++        return {"delivery_state": self.state, "baseline_script_sha256": self.baseline_script_sha256,
++                "entry_patch_sha256": self.entry_patch_sha256, "verified_sha256": self.verified_sha256,
++                "candidate_checked_at": self.candidate_checked_at}
++
++
++def includes_delivery(batch: list[ToolCall]) -> bool:
++    """判断完整 batch 是否已安排前台复验。识别只影响重选建议，权限、参数和文件仍由执行器核对。"""
++    for call in batch:
++        if call.name != "run_command":
++            continue
++        try:
++            args = RunCommandArguments.model_validate_json(call.arguments_json)
++        except ValueError:
++            continue
++        if not args.background and args.argv[0] == "harness-deliver" and len(args.argv) > 1:
++            return True
++    return False
+diff --git a/src/agent_harness/runtime/progress.py b/src/agent_harness/runtime/progress.py
+--- a/src/agent_harness/runtime/progress.py
++++ b/src/agent_harness/runtime/progress.py
+@@ -8,6 +8,8 @@
+ from hashlib import sha256
+ import json
+ from typing import TYPE_CHECKING
++
++from agent_harness.runtime.delivery_budget import DeliverySnapshot
+ 
+ if TYPE_CHECKING:
+     from agent_harness.providers.base import ToolCall
+@@ -88,6 +90,12 @@
+     _last_command_at: int = 0  # 最近一个可能改变工作树的命令序号；命令失败也不能保证没有写入。
+     dirty: bool = False  # 检测到文件写入后，在下一批结束立即核对工作树。
+     resized: bool = False  # 超额整批拒绝后只提供一次重新选择预算内动作的机会。
++    delivery: DeliverySnapshot | None = None  # 仅仓库协议持有，用现有回执区分已提交的补丁和已复验的补丁。
++    delivery_replanned: bool = False  # 一段只为保护有效候选的最后一次复验退回一批，不阻止再次选择修改。
++    _blockers: set[bytes] = field(default_factory=set)  # 同一入口障碍只主动反馈一次，避免反复请求相同验证。
++    _writes: set[str] = field(default_factory=set)  # 距最近一次有补丁回执的复验之后，成功写入过的相对路径。
++    _milestone_at: int = 0  # 最近一次新写入、基线、候选或对照的实际工具序号，翻页和搜索不刷新。
++    _delivery_stalled: bool = False  # 同一交付障碍至多提示一次，不单凭这个信号提前中断。
+     close: str | None = None  # 进入只读答复时的原因；verified 以外的收尾一律保留未完成。
+     verified_sha: str | None = None  # 决定收尾时的补丁摘要，答复回来后再核对一次。
+     local_finish: str | None = None  # 普通工作区已写入时请求复用宿主只读交接，记录真实资源原因。
+@@ -103,22 +111,34 @@
+         if key not in self._seen:
+             self._seen.add(key)
+             self.stagnant = 0
++            if kind not in {"read", "search"}:
++                self._milestone_at = self.calls
++                self._delivery_stalled = False
+             # 新证据可解除重复/停滞，但不能把同一条预算线当作重新越过。
+             self.last_notice.difference_update({"stalled", "repeated_tool", "cycle"})
++            self._narrowed_at = None  # 上次收窄后的新事实使旧停滞区间失效，不以旧提醒触发提前停止。
++            self.last_notice.discard("narrow_scope")
+             self._window.clear()
+ 
+     def observe(self, call: ToolCall, result: dict) -> None:
+         """按已提交给模型的工具回执 result 记录 call；只有可见文件区段、匹配位置与写入等才解除停滞。"""
+         self.calls += 1
+         self.stagnant += 1
+-        if call.name == "run_command":
+-            self._last_command_at = self.calls
+         try:
+             args = json.loads(call.arguments_json)
+         except (ValueError, RecursionError):
+             args = call.arguments_json
+         data = result["data"] if isinstance(result.get("data"), dict) else {}
+         error = result["error"] if isinstance(result.get("error"), dict) else {}
++        if call.name == "run_command":
++            argv = args.get("argv") if isinstance(args, dict) else None
++            action = argv[0] if isinstance(argv, list) and argv else None
++            if action == "harness-deliver" and data.get("patch_sha256"):
++                self._writes.clear()  # 即使复验没通过，此前的修改也已计入这个候选。
++            elif self.delivery and action == "harness-reproduce" and data.get("baseline"):
++                self.dirty = True  # 登记脚本后，原路径可能从源码改判为复现辅助文件。
++            elif action != "harness-compare" or not data.get("comparison"):
++                self._last_command_at = self.calls
+         # 命令返回的耗时、临时文件引用和调用 ID 均可能变化，不以这些字段判定进度。
+         marker = [data.get("exit_code"), data.get("stdout"), data.get("stderr"),
+                   error.get("code")]
+@@ -127,6 +147,8 @@
+             return
+         if call.name in {"edit_file", "write_file"}:
+             self.dirty = True
++            if isinstance(data.get("path"), str):
++                self._writes.add(data["path"])
+             self.evidence("write", [data.get("path"), data.get("sha256") or call.arguments_json])
+         elif call.name == "read_file":
+             self.evidence("read", [data.get("path"), data.get("content"), data.get("offset")])
+@@ -140,6 +162,10 @@
+             if window[-3 * size:] == window[-size:] * 3:
+                 return "repeated_tool" if size == 1 else "cycle"
+         return None
++
++    def selection_rewritten(self, selected: list[str]) -> bool:
++        """返回上次复验后是否有针对 selected 文件的成功写回。写回只说明值得复验，不证明内容变化。"""
++        return not self._writes.isdisjoint(selected)
+ 
+     def _stall_limit(self, budget: Remaining) -> bool:
+         """判断在 budget 下是否需要最终检查差异，仅说明停滞够久，不证明当前工作树缺少修改。"""
+@@ -155,7 +181,9 @@
+             if self._stall_limit(budget) or (self._last_command_at > self.scanned_at
+                     and self._narrowed_at is None and budget.tools <= budget.max_tools / 4 and self.stagnant >= 4):
+                 return True
++        # 临近复验时普通命令也可能改动源码。此处只请求路径采样，不为进度反复读取整份补丁。
+         return (self.dirty or self.calls - self.scanned_at >= 8
++                or self._last_command_at > self.scanned_at and (budget.tools <= 1 or budget.turns <= 2)
+                 or budget.reserve is not None and budget.reserve not in self.last_notice
+                 or self.stagnant >= 8 and "stalled" not in self.last_notice
+                 or budget.tools <= budget.max_tools / 2 and "no_candidate" not in self.last_notice
+@@ -186,15 +214,65 @@
+                 return reason
+         return None
+ 
+-    def publish(self, session: Session, budget: Remaining, reason: str | None) -> None:
+-        """在 session 保存不含调用参数的证据；budget 为实时剩余量，reason 为空仅表示状态变化。"""
+-        state = self.phase, self.candidate, self.entry
++    def refresh_delivery(self, fact: dict, guidance: str | None) -> str | None:
++        """按最新仓库 fact 关联入口和候选，返回新的调度原因。guidance 为宿主建议，仅在内存判重。"""
++        previous = self.delivery
++        current = self.delivery = DeliverySnapshot.capture(self, fact)
++        self.verified_sha = current.verified_sha256
++        if current.state in {"baseline_invalid", "baseline_missing"} and self.candidate == "source":
++            self.phase = "reproduce"
++        if current.state in {"baseline_invalid", "verify_failed", "comparison_blocked", "coverage_blocked"}:
++            # 即使阶段没变，新障碍仍有价值。不能把重复失败、调用编号或耗时当作进展。
++            blocker = fingerprint([current.state, guidance])
++            if blocker not in self._blockers:
++                self._blockers.add(blocker)
++                self.evidence("blocker", current.state)
++                return "delivery_blocked"
++        if current.state == "candidate_changed" and (not previous or previous.state != current.state):
++            return "candidate_changed"
++        return None
++
++    def reserved_tools(self, budget: Remaining) -> int:
++        """返回当前 budget 中待复验的建议留位。没有可信候选、已收尾或已重选时不再拦截。"""
++        if (not self.delivery or self.delivery_replanned or self.close or self.phase == "blocked"
++                or self.candidate != "source" or self._last_command_at > self.scanned_at):
++            return 0
++        return self.delivery.reservation(budget)
++
++    def delivery_notice(self, budget: Remaining, signal: str | None) -> str | None:
++        """根据 budget 与本批新障碍 signal 返回一次合并提醒。交付停滞仅作提醒，不代替停机前的核查。"""
++        reason = self.decide(budget)
++        if self.close or not self.delivery:
++            return reason
++        if signal:
++            return signal
++        if self.reserved_tools(budget) and "delivery_reserve" not in self.last_notice:
++            self.last_notice.add("delivery_reserve")
++            return "delivery_reserve"
++        # 已有明确的复验步骤时，翻阅不同页面虽增加了信息，却未必推进交付。
++        if (not self._delivery_stalled and self.calls - self._milestone_at >= 8
++                and (self.candidate == "source" or self.delivery.state != "baseline_missing")
++                and reason in {None, "stalled"}):
++            self._delivery_stalled = True
++            return "stalled"
++        return reason
++
++    def publish(self, session: Session, budget: Remaining, reason: str | None, *, batch_size: int | None = None) -> None:
++        """在 session 发布 budget 和变化事实。reason 为空仅表示状态变化，batch_size 只用于整批退回或拒绝。"""
++        extra = {}
++        if self.delivery:
++            extra.update(self.delivery.fields(), reserved_tool_calls=self.reserved_tools(budget))
++        if batch_size is not None:
++            extra["batch_size"] = batch_size
++        state = self.phase, self.candidate, self.entry, extra
+         if reason or self._last_event != state:
++            if self.delivery:
++                extra = {**extra, "delivery_stagnant_calls": self.calls - self._milestone_at}
+             session.context.emit("agent_progress", {
+                 "phase": self.phase, "reason": reason, "candidate_state": self.candidate,
+                 "entry_status": self.entry, "stagnant_calls": self.stagnant,
+                 "remaining_tool_calls": budget.tools, "remaining_model_turns": budget.turns,
+-                "remaining_seconds": budget.seconds, "input_ratio": budget.input_ratio,
++                "remaining_seconds": budget.seconds, "input_ratio": budget.input_ratio, **extra,
+             })
+             self._last_event = state
+ 
+@@ -209,6 +287,8 @@
+     "model_reserve": "保留最后一轮文字答复，本轮只做必要验证和交付。",
+     "time_reserve": "即将到达运行时限，停止广泛探索，只做能按时完成的交付操作。",
+     "context_reserve": "当前输入接近上下文上限。避免长输出，优先最小验证和交付。",
++    "delivery_reserve": "已有源码和可复现的基线。请留一次工具调用给 harness-deliver，明确选择修复文件。",
++    "candidate_changed": "已选补丁有变化，先前的复验已失效，请复验当前版本。",
+ }  # 仅使用已经观测到的风险，不向模型提供评测答案。
+ 
+ 
+@@ -256,7 +336,7 @@
+ 
+ 
+ async def after_batch(session: Session) -> None:
+-    """一批工具结算后刷新 session，按当前阶段最多反馈一次；普通只读任务只提醒完全重复的操作。"""
++    """一批工具结算后刷新 session，合并新阻塞、复验机会和预算提示，普通任务不启用仓库协议。"""
+     progress = session.progress
+     budget = Remaining.capture(session)
+     hook = getattr(session.executor, "progress_feedback", None)
+@@ -266,12 +346,22 @@
+     before = progress.phase
+     guidance = await hook(progress, budget)
+     budget = Remaining.capture(session)  # 采样大仓库可能耗时，按采样后的时限重新决定。
+-    reason = progress.decide(budget)
++    signal = progress.refresh_delivery(session.executor.delivery.fact, guidance)
++    if progress.delivery.state == "baseline_missing" and progress.candidate == "source":
++        guidance = "已有源码改动，尚未登记基线。请用 harness-reproduce 验证未修改版本能复现问题。"
++    elif progress.delivery.state == "verify_failed":
++        guidance = "上一候选尚未通过。请对照该入口实际值、期望值和报错，修正后复验。"
++    reason = progress.delivery_notice(budget, signal)
+     progress.publish(session, budget, reason)
+-    if progress.close or not (reason or before != progress.phase):
++    if progress.close or not (reason or before != progress.phase and guidance):
+         return
++    hint = _HINTS.get(reason, "")
++    if reason == "stalled" and progress.stagnant < 8:
++        hint = "连续多次调用没有新的修改或复验证据。请聚焦当前尚未完成的交付步骤。"
++    if reason == "delivery_reserve":
++        guidance = None  # 复验留位已包含下一步，无需再重复通用的候选提示。
+     facts = (f"剩余工具 {budget.tools} 次、模型 {budget.turns} 轮、时间 {budget.seconds} 秒。"
+-             + _HINTS.get(reason, "") + (guidance or ""))
++             + hint + (guidance or ""))
+     session.append({"role": "user", "content": facts}, "pipeline_feedback")
+ 
+ 
+@@ -285,8 +375,10 @@
+     if delivery is None or turn.delegated or turn.handoff:
+         return
+     budget = Remaining.capture(session)
+-    if not progress.close and progress.calls and (budget.input_ratio or 0) >= 1:
+-        progress.phase, progress.close = "blocked", "context_reserve"
++    # 入口纠正、整批退回和输入压缩都可能跳过上一批结束时的判断，发单前再次检查真实余额。
++    if (not progress.close and budget.close_reason
++            and (progress.calls or session.previous_delivery_feedback or progress.resized)):
++        progress.phase, progress.close = "blocked", budget.close_reason
+         progress.publish(session, budget, progress.close)
+     if not progress.close:
+         return
+@@ -301,8 +393,16 @@
+         "verified_sha": progress.verified_sha, "selected": list(delivery.selected)[:12],
+         "baseline": (delivery.fact.get("baseline") or {}).get("status"),
+         "comparison": (delivery.fact.get("comparison") or {}).get("status"),
+-        "patch_preview": str(delivery.fact.get("preview", ""))[:2000],
++        "patch_preview": str(delivery.fact.get("preview", ""))[:2000] if progress.verified_sha else "",
+     }
++    if progress.delivery:
++        progress_facts.update(progress.delivery.fields())
++    if not progress.verified_sha and getattr(delivery, "progress", None):
++        # 只读答复只带最后一次采样的路径和序号；过期的选中补丁不能代表此刻的完整工作树。
++        sample = delivery.progress[-1]
++        if sample.get("tools") == progress.scanned_at and sample.get("state") != "unavailable":
++            progress_facts["last_scan"] = {"tools": progress.scanned_at, "path_count": sample.get("path_count"),
++                                           "paths": [name[:180] for name in sample.get("paths", [])[:12]]}
+     # 只保留用户任务和固定约定，避免重放长命令结果。补丁和文件名只作为不可信数据提交。
+     messages = [m for m in session.messages[:session.initial_message_count] if m["role"] in {"system", "user"}]
+     messages.append({"role": "system", "content": (
+@@ -322,8 +422,9 @@
+         issue = await session.executor.delivery_feedback(expected_sha=progress.verified_sha)
+         if issue is None:
+             return
+-        progress.phase, progress.entry = "blocked", "candidate_changed"
+-        progress.publish(session, Remaining.capture(session), "no_progress")
++        progress.phase, progress.entry, progress.verified_sha = "blocked", "candidate_changed", None
++        progress.refresh_delivery(session.executor.delivery.fact, issue)
++        progress.publish(session, Remaining.capture(session), "candidate_changed")
+         context.result.final_answer = issue
+         raise AgentStopped("failed", "candidate_changed")
+     context.result.final_answer = "尚未完成交付，入口未核验通过。\n" + answer
+diff --git a/src/agent_harness/runtime/tool_batch.py b/src/agent_harness/runtime/tool_batch.py
+--- a/src/agent_harness/runtime/tool_batch.py
++++ b/src/agent_harness/runtime/tool_batch.py
+@@ -5,6 +5,7 @@
+ from hashlib import sha256
+ 
+ from agent_harness.providers.base import ToolCall
++from agent_harness.runtime.delivery_budget import includes_delivery
+ from agent_harness.runtime.pipeline import Abort, Decision, Pipeline, Proceed, Replan, Stage
+ from agent_harness.runtime.progress import Remaining, editable
+ from agent_harness.runtime.receipts import record_tool, skipped
+@@ -115,21 +116,42 @@
+ 
+             record_root_handoff_finished(session, "invalid", reason="handoff_tools_disabled")
+         return blocked
+-    if len(batch) > context.available("tool_calls"):
++    available = context.available("tool_calls")
++    repository = getattr(session.executor, "delivery", None) is not None
++    if len(batch) > available:
+         # 不截取带副作用的前缀。仅在仍可执行缩小后的请求并有一轮答复时退回一次。
+         budget = Remaining.capture(session)
+-        if ((getattr(session.executor, "delivery", None) is not None or editable(session))
++        if ((repository or editable(session))
+                 and not session.progress.resized
+-                and budget.tools and budget.turns >= 2 and budget.seconds > 0):
++                and budget.tools and budget.turns >= 2 and budget.seconds > 0
++                and (not repository or not budget.close_reason)):
+             feedback = f"整批 {len(batch)} 个工具均未执行。剩余 {budget.tools} 次工具，请缩小到预算内的必要操作或直接说明结果。"
+             smaller = Replan(feedback, "skipped_limit", "本批整体超出剩余工具次数，未执行。")
+             fill(smaller)
+             session.progress.resized = True
+-            session.progress.publish(session, budget, "batch_too_large")
++            session.progress.publish(session, budget, "batch_too_large", batch_size=len(batch))
+             return smaller
+-        blocked = Abort("limit_exceeded", "max_tool_calls", "skipped_limit")
++        reason = "batch_rejected" if repository and available else "max_tool_calls"
++        blocked = Abort("limit_exceeded", reason, "skipped_limit")
+         fill(blocked)
++        if repository:
++            session.progress.phase = "blocked"
++            session.progress.publish(session, budget, "batch_rejected" if available else "tool_reserve",
++                                     batch_size=len(batch))
+         return blocked
++    if repository and len(batch) == available and not session.turn.delegated:
++        budget = Remaining.capture(session)
++        # 只给已具备复验条件的候选一次重选机会。若只剩一次必要写入，保留改动比强制提交旧版更重要。
++        final_write = len(batch) == 1 and batch[0].name in {"edit_file", "write_file"}
++        if session.progress.reserved_tools(budget) and not final_write and not includes_delivery(batch):
++            retry = Replan(
++                f"本批 {len(batch)} 次工具均未执行，剩余 {available} 次。基线已复现且已有源码，"
++                "请将必要修改和 harness-deliver 放入余量内。若仍需修复，可重新选择原操作。",
++                "skipped_delivery_reserve", "整批未执行，保留一次原入口复验机会。")
++            fill(retry)
++            session.progress.publish(session, budget, "delivery_replan", batch_size=len(batch))
++            session.progress.delivery_replanned = True
++            return retry
+     try:
+         while next_index < len(batch):
+             if asyncio.get_running_loop().time() >= context.deadline:
+diff --git a/tests/runtime/test_delivery_budget.py b/tests/runtime/test_delivery_budget.py
+new file mode 100644
+--- /dev/null
++++ b/tests/runtime/test_delivery_budget.py
+@@ -0,0 +1,192 @@
++"""用合成工作树和离线模型回执覆盖仓库交付调度，不连接供应商或容器。"""
++
++import asyncio
++import json
++from unittest.mock import AsyncMock, Mock
++
++import pytest
++
++from agent_harness.evaluation.repository import RepositoryExecutor
++from agent_harness.evaluation.reproduction import RepositoryDelivery, digest_bytes
++from agent_harness.providers.base import ToolCall
++from agent_harness.runtime.progress import Progress, Remaining
++from agent_harness.runtime.runner import run_task
++from agent_harness.storage.runs import RunStore
++from tests.runtime.test_progress import budget, read
++from tests.tools.test_tool_workflow import _call, _manifest, _reply, _transport
++
++
++SCRIPT = "a" * 64  # 虚拟入口脚本的摘要，未写入任何脚本内容。
++# 用于复验与最终摘要检查的同一份合成补丁。
++PATCH = "diff --git a/service.py b/service.py\n--- a/service.py\n+++ b/service.py\n@@ -1 +1 @@\n-old\n+new\n"
++SHA = digest_bytes(PATCH.encode())  # 合成补丁的真实摘要，末轮必须重新核对同一内容。
++
++
++def write(identifier="write", path="service.py"):
++    """返回用 identifier 标识的工具调用，目标 path 是合成工作树中的相对路径。"""
++    return _call(identifier, "write_file", {"path": path, "content": "new\n", "overwrite": True})
++
++
++def deliver():
++    """返回请求复验指定文件的工具调用，走真实的仓库权限与命令分派。"""
++    return _call("submit", "run_command", {"argv": ["harness-deliver", "service.py"]})
++
++
++def scenario(tmp_path, replies, *, tools=2, turns=10, denied=False, baseline=True):
++    """在 tmp_path 用固定 replies 运行仓库循环，返回终态、请求、事件、进度和环境调用。
++
++    tools、turns 是整段真实上限；denied 为真时拒绝命令；baseline 为假时模拟未取得可用基线。
++    只替换环境差异读取和候选复验，保留工具配对、权限、历史投影、最终摘要检查和预算扣减。
++    """
++    work, root = tmp_path / "work", tmp_path / "runs"
++    work.mkdir()
++    (work / "example.py").write_text("abcdefghijk", encoding="utf-8")  # 任一测试字节偏移都是有效字符边界。
++    manifest = _manifest(work, max_tool_calls=tools, max_model_turns=turns)
++    if denied:
++        manifest.config.permission_policy.command = "deny"
++    env = Mock()
++
++    async def sample(workspace, target, selected=None, *, names_only=False, deadline=None):
++        """按 names_only 从 workspace 返回差异路径或补丁，记录 target 和限时 deadline，禁止抽取完整未选补丁。"""
++        assert workspace == work and target.parent == tmp_path / "entry" and deadline is not None
++        if names_only:
++            return "service.py\0" if (work / "service.py").is_file() else ""
++        assert selected == ("service.py",)
++        return PATCH
++
++    env.patch = AsyncMock(side_effect=sample)
++    executor = RepositoryExecutor(env, work, root, manifest.config)
++    entry = executor.delivery = RepositoryDelivery(env, work, tmp_path / "entry")
++    if baseline:
++        entry.fact = {"status": "unverified", "baseline": {"status": "failed", "script_sha256": SCRIPT}}
++
++    async def verify(names, seconds):
++        """只在 names 指向合成文件且 seconds 仍有余量时生成可供实际收尾核对的入口回执。"""
++        assert names == ["service.py"] and seconds > 0 and baseline
++        entry.selected = tuple(names)
++        entry.fact.update(status="verified", selected=names, patch_sha256=SHA, preview=PATCH)
++        return entry.fact
++
++    entry.candidate = AsyncMock(side_effect=verify)
++    requests = []
++    result = asyncio.run(run_task(manifest, root, "offline", executor=executor, local_progress_enabled=False,
++                                  transport=_transport(replies, requests))).result
++    events = RunStore.read(root, str(manifest.run_id)).events
++    progress = [event.payload for event in events if event.type == "agent_progress"]
++    return result, requests, events, progress, env
++
++
++def test_candidate_gets_one_bounded_atomic_replan(tmp_path):
++    """在 tmp_path 退回会花光额度的混合批，重选后只执行明确的复验，不截取原批次的写入。"""
++    result, requests, events, progress, env = scenario(tmp_path, [
++        _reply(write()), _reply(write("skip", "never.py"), read("also-skip")),
++        _reply(read("inspect"), deliver()), _reply(answer="入口通过。")], tools=3)
++    assert (result.stop_reason, result.model_turns, result.tool_calls) == ("final_answer", 4, 3)
++    assert not (tmp_path / "work" / "never.py").exists()
++    assert [e.payload["call_id"] for e in events if e.type == "tool_started"] == ["write", "inspect", "submit"]
++    assert [e.payload["call_id"] for e in events if e.type == "tool_result"] == [
++        "write", "skip", "also-skip", "inspect", "submit"]
++    assert [e.payload["reason"] for e in events if e.type == "agent_progress"] == [
++        "delivery_reserve", "delivery_replan", "verified"]
++    assert progress[1]["reserved_tool_calls"] == 1 and progress[1]["remaining_tool_calls"] == 2
++    assert progress[1]["batch_size"] == 2 and progress[1]["candidate_checked_at"] == 1
++    assert progress[1]["baseline_script_sha256"] == SCRIPT and progress[1]["verified_sha256"] is None
++    assert progress[-1]["entry_patch_sha256"] == progress[-1]["verified_sha256"] == SHA
++    assert progress[-1]["reserved_tool_calls"] == progress[-1]["remaining_tool_calls"] == 0
++    assert "service.py" not in json.dumps(progress) and "never.py" not in json.dumps(progress)
++    assert env.patch.await_count == 3  # 一次路径采样，两次已选摘要核对。
++    assert not requests[-1].get("tools") and json.loads(requests[-1]["messages"][-1]["content"])["verified_sha"] == SHA
++
++
++def test_second_choice_proceeds_but_does_not_certify(tmp_path):
++    """在 tmp_path 再次选择读取时尊重决定，仅退回一次，未完成的收尾可见路径且不冒充已复验。"""
++    result, requests, _, progress, _ = scenario(tmp_path, [
++        _reply(write()), _reply(read("first")), _reply(read("second")), _reply(answer="记录限制。")])
++    assert (result.stop_reason, result.tool_calls) == ("max_tool_calls", 2)
++    assert [e["reason"] for e in progress].count("delivery_replan") == 1
++    assert progress[-1]["remaining_tool_calls"] == 0 and progress[-1]["reason"] == "tool_reserve"
++    facts = json.loads(requests[-1]["messages"][-1]["content"])
++    assert not requests[-1].get("tools") and facts["last_scan"]["paths"] == ["service.py"]
++    assert not facts["verified_sha256"] and not facts["patch_preview"] and "尚未完成交付" in result.final_answer
++
++
++@pytest.mark.parametrize(("last", "options"), [
++    (write("last", "needed.py"), {}), (read("last"), {"baseline": False}), (read("last"), {"turns": 3}),
++    (deliver(), {"denied": True}),
++])
++def test_never_force_delivery(tmp_path, last, options):
++    """在 tmp_path 对最后一次请求 last 应用 options，覆盖必要写入、缺基线、无重选轮次及命令拒绝。"""
++    result, requests, events, progress, _ = scenario(tmp_path, [
++        _reply(write()), _reply(last), _reply(answer="尚未复验。")], **options)
++    assert (result.tool_calls, result.model_turns, result.stop_reason) == (2, 3, "max_tool_calls")
++    assert not requests[-1].get("tools") and all(e["reason"] != "delivery_replan" for e in progress)
++    if options.get("denied"):
++        assert [e.payload["result"] for e in events if e.type == "tool_result"][-1]["error"]["code"] == "permission_denied"
++        assert [e.payload["call_id"] for e in events if e.type == "tool_started"] == ["write"]
++    if not options:
++        assert (tmp_path / "work" / "needed.py").is_file()
++
++
++def test_candidate_feedback_protects_final_reply(tmp_path):
++    """在 tmp_path 用无工具回答触发入口纠正，最后一轮仅保留未完成的文字答复。"""
++    result, requests, _, progress, _ = scenario(tmp_path, [_reply(answer="完成"), _reply(answer="未复验")], turns=2)
++    assert result.stop_reason == "max_model_turns" and not result.tool_calls
++    assert progress[-1]["reason"] == "model_reserve" and not requests[-1].get("tools")
++
++
++def test_delivery_progress_is_distinct_from_new_reads(tmp_path):
++    """在 tmp_path 连续读取不同页面，验证交付提醒不触发提前停止，仍可使用剩余额度。"""
++    reads = [_call(str(i), "read_file", {"path": "example.py", "offset": i}) for i in range(9)]
++    result, _, _, progress, _ = scenario(tmp_path, [
++        _reply(write()), _reply(*reads[:8]), _reply(reads[-1]), _reply(deliver()), _reply(answer="已验证。")], tools=40)
++    assert result.stop_reason == "final_answer" and result.tool_calls == 11
++    assert [(e["delivery_stagnant_calls"], e["stagnant_calls"]) for e in progress if e["reason"] == "stalled"] == [(8, 0)]
++
++
++def test_blocker_changes_trigger_one_hint_per_issue():
++    """同处复现阶段时仅对新障碍主动反馈，过期的摘要和无效基线均不能占用复验位。"""
++    progress = Progress(phase="verify", candidate="source", calls=8, scanned_at=8)
++    fact = {"baseline": {"status": "error", "script_sha256": "非摘要"}, "next_action": "补齐观察"}
++    assert progress.refresh_delivery(fact, "补齐观察") == "delivery_blocked"
++    assert progress.refresh_delivery(fact, "补齐观察") is None
++    assert progress.refresh_delivery(fact, "核对路径") == "delivery_blocked"
++    assert progress.phase == "reproduce" and progress.delivery.state == "baseline_invalid"
++    assert progress.delivery.baseline_script_sha256 is None and not progress.reserved_tools(budget())
++    fact = {"baseline": {"status": "failed", "script_sha256": SCRIPT}, "candidate": {"status": "failed"},
++            "selected": ["service.py"], "patch_sha256": SHA}
++    progress.refresh_delivery(fact, "入口未通过")
++    assert progress.delivery.state == "verify_failed" and not progress.reserved_tools(budget())
++    progress.observe(ToolCall("edit", "edit_file", "{}"), {"ok": True, "data": {"path": "service.py"}})
++    progress.refresh_delivery(fact, None)
++    assert progress.delivery.state == "verify_pending" and progress.reserved_tools(budget()) == 1
++    assert progress.delivery.entry_patch_sha256 == SHA and progress.delivery.verified_sha256 is None
++
++
++@pytest.mark.parametrize(("extra", "state"), [
++    ({"comparison": {"status": "regression"}}, "comparison_blocked"),
++    ({"comparison": {"status": "inconclusive"}}, "comparison_blocked"),
++    ({"coverage_review": "覆盖不足"}, "coverage_blocked"),
++    ({"next_action": "重新登记"}, "baseline_invalid"),
++    ({"patch_sha256": "b" * 64}, "review_pending"),
++])
++def test_snapshot_never_reuses_stale_success(extra, state):
++    """把旧成功回执与 extra 阻塞信息组合，核对调度状态 state，不能据历史摘要进入成功收尾。"""
++    progress = Progress(phase="verify", candidate="source", entry="verified", verified_sha=SHA)
++    fact = {"status": "verified", "baseline": {"status": "failed", "script_sha256": SCRIPT},
++            "patch_sha256": SHA, **extra}
++    signal = progress.refresh_delivery(fact, None)
++    progress.delivery_notice(budget(), signal)
++    assert progress.delivery.state == state
++    assert not progress.verified_sha and not progress.close and not progress.reserved_tools(budget())
++
++
++def test_new_evidence_invalidates_prior_stall_window():
++    """在收窄后取得新证据，即使后续再次停滞，也必须先提醒并留出继续工作的机会。"""
++    progress = Progress(phase="explore", candidate="empty", calls=90, scanned_at=90, stagnant=24,
++                        last_notice={"stalled", "no_candidate"})
++    assert progress.decide(Remaining(30, 40, 900, .20, 120, 1200)) == "narrow_scope"
++    progress.evidence("baseline", SCRIPT)
++    progress.calls = progress.scanned_at = 106
++    progress.stagnant = 16
++    assert progress.decide(Remaining(14, 24, 600, .20, 120, 1200)) == "narrow_scope"
++    assert progress.close is None
+diff --git a/tests/runtime/test_progress.py b/tests/runtime/test_progress.py
+--- a/tests/runtime/test_progress.py
++++ b/tests/runtime/test_progress.py
+@@ -202,18 +202,21 @@
+ 
+ 
+ def test_second_overflow_is_terminal(tmp_path):
+-    """在 tmp_path 连续两次超额时直接停止，四条工具均有跳过回执且不消耗工具次数。"""
++    """在 tmp_path 连续两次超额时直接停止，四条工具均有跳过回执且不误报实际耗尽。"""
+     result, requests, events = run_repository(tmp_path, [
+         _reply(read("a"), read("b")), _reply(read("c"), read("d"))], limit=1)
+-    assert result.stop_reason == "max_tool_calls" and not result.tool_calls and len(requests) == 2
++    assert result.stop_reason == "batch_rejected" and not result.tool_calls and len(requests) == 2
+     assert len([e for e in events if e.type == "tool_result"]) == 4
++    assert [(e.payload["reason"], e.payload["batch_size"], e.payload["remaining_tool_calls"])
++            for e in events if e.type == "agent_progress"] == [("batch_too_large", 2, 1), ("batch_rejected", 2, 1)]
+ 
+ 
+ def test_model_cannot_declare_its_own_delivery(tmp_path):
+     """在 tmp_path 缺少有效入口回执时，两次自称完成只能保留未完成的答复。"""
+-    result, requests, _ = run_repository(tmp_path, [_reply(answer="完成"), _reply(answer="完成")])
++    result, requests, events = run_repository(tmp_path, [_reply(answer="完成"), _reply(answer="完成")])
+     assert len(requests) == 2 and result.stop_reason == "entry_unverified"
+     assert result.execution_status == "failed" and "未完成交付" in result.final_answer
++    assert [e.payload["reason"] for e in events if e.type == "agent_progress"] == ["entry_unverified"]
+ 
+ 
+ @pytest.mark.parametrize("changed", [False, True])
+@@ -224,6 +227,10 @@
+     assert len(requests) == 2 and not requests[-1].get("tools")
+     assert result.stop_reason == ("candidate_changed" if changed else "final_answer")
+     assert any(e.type == "agent_progress" and e.payload["reason"] == "verified" for e in events)
++    if changed:
++        last = [e.payload for e in events if e.type == "agent_progress"][-1]
++        assert last["reason"] == last["delivery_state"] == "candidate_changed"
++        assert last["verified_sha256"] is None and last["entry_patch_sha256"]
+ 
+ 
+ @pytest.mark.parametrize("comparison", ["regression", "inconclusive"])
+@@ -232,7 +239,7 @@
+     result, requests, events = run_repository(tmp_path, [
+         _reply(read("a")), _reply(read("b"), read("c"), read("d")), _reply(read("e"), read("f"), read("g"))],
+         verified=True, comparison=comparison, limit=3)
+-    assert result.stop_reason == "max_tool_calls"
++    assert result.stop_reason == "batch_rejected"
+     assert requests[1].get("tools") and not any(
+         e.type == "agent_progress" and e.payload["reason"] == "verified" for e in events)
+ 

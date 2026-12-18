@@ -109,7 +109,8 @@ def test_cancel_one_via_http_keeps_sibling_and_history(tmp_path, monkeypatch):
 
     async def scenario():
         """启动真实队列并等两子进入门闩，通过接口取消一项后释放另一项，返回None。"""
-        config = app_config(tmp_path, monkeypatch)
+        # 离线模型让父请求和两个子请求同时等待门闩，三者各占一个宿主模型槽。
+        config = app_config(tmp_path, monkeypatch).model_copy(update={"max_model_requests": 3})
         model = ParallelModel(blocked=True)
         app = create_app(config, configured_run(tools=["read_file", "write_file"]), tmp_path / "records", model_client=model)
         async with app.router.lifespan_context(app), httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:

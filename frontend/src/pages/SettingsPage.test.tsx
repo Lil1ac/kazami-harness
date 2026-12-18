@@ -82,6 +82,19 @@ function setup(initialPath = '/settings', configuredOptions: OptionsResponse = o
   return userEvent.setup({ pointerEventsCheck: PointerEventsCheckLevel.EachTarget });
 }
 
+it('设置页使用宿主工具目录并收起已停用的集成', async () => {
+  // 新工具仅由接口贡献，本例没有对应 UI 常量；最小组合的页面也不应请求集成路由。
+  setup('/settings', {
+    ...options,
+    composition: { profile: 'minimal', fingerprint: 'a'.repeat(64), plugins: [], stages: [], services: {}, roles: {} },
+    tool_catalog: [{ id: 'read_note', label: '读取笔记', plugin: 'test.notes' }],
+  });
+  expect(await screen.findByRole('checkbox', { name: /read_note.*读取笔记/ })).toBeInTheDocument();
+  expect(screen.getByText('插件组合 · minimal')).toBeInTheDocument();
+  expect(screen.queryByRole('checkbox', { name: /run_command/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole('tab', { name: '技能与集成' })).not.toBeInTheDocument();
+});
+
 it('设置页只公开模型、工具和三项总体预算', async () => {
   // 删除的是调参入口，后端完整策略仍由 options 返回并用于执行。
   setup();

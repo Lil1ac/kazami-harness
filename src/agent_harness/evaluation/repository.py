@@ -17,9 +17,19 @@ from agent_harness.evaluation.public_self_test import (
 )
 from agent_harness.execution.processes import ProcessRunner, native_io_path
 from agent_harness.schemas import RunConfig
-from agent_harness.tools.registry import ToolExecutor, _CLEANUP_RANK, _error
+from agent_harness.runtime.progress import Progress, Remaining
+from agent_harness.tools.catalog import ToolInvocation, tool_error
+from agent_harness.tools.registry import ToolExecutor, _CLEANUP_RANK
 from agent_harness.tools.command import RunCommandArguments
 from agent_harness.execution.workspace import Workspace, WorkspaceError
+
+
+class RepositoryCleanupError(RuntimeError):
+    """标记宿主或容器没有确认进程回收，禁止继续该试次。"""
+
+
+class RepositoryEnvironmentError(RuntimeError):
+    """宿主未能启动仓库命令，无法将这一轮归因给解题策略。"""
 
 
 class RepositoryEnvironment:
@@ -53,6 +63,21 @@ class RepositoryEnvironment:
         reference = result.get("stdout_ref")
         raw = self.directory / "processes" / Path(reference).relative_to("artifacts") if reference else None
         return native_io_path(raw).read_text(encoding="utf-8", errors="replace") if raw else ""
+
+    def output_tail(self, result: dict) -> dict[str, str]:
+        """从 result 的有界日志各取末尾 2048 字节；没有原件时返回已有预览的末尾。"""
+        tails = {}
+        for stream in ("stdout", "stderr"):
+            reference = result.get(stream + "_ref")
+            if reference:
+                file = self.directory / "processes" / Path(reference).relative_to("artifacts")
+                with native_io_path(file).open("rb") as reader:
+                    length = reader.seek(0, 2)
+                    reader.seek(max(0, length - 2048))
+                    tails[stream] = reader.read(2048).decode("utf-8", errors="replace")
+            else:
+                tails[stream] = result.get(stream, "")[-2048:]
+        return tails
 
     async def host(self, argv: list[str], seconds: float = 600, *, deadline: float | None = None, before_spawn: Callable[[], None] | None = None) -> dict:
         """在证据目录执行可信 argv，返回真实回执；seconds 为超时秒数，argv 不经 Shell 解释。
@@ -100,21 +125,24 @@ class RepositoryEnvironment:
                 # docker 客户端退出不表示容器内进程终止，必须单独核验删除。
                 removed = await asyncio.shield(self.host(["docker", "rm", "-f", name], 30))
                 if removed.get("exit_code") != 0:
-                    raise RuntimeError("容器清理未确认，禁止继续试次")
+                    raise RepositoryCleanupError("容器清理未确认，禁止继续试次")
 
-    async def prepare(self, expected: dict | None = None) -> dict:
-        """生成评分脚本并导出精确基线。expected为已预检指纹，非空时使用并核对固定镜像；返回环境指纹。"""
+    async def prepare(self, expected: dict | None = None, *, local_images_only: bool = False) -> dict:
+        """按可选预检指纹 expected 导出基线并返回环境指纹，local_images_only 禁止缺图时自动拉取。"""
         self.directory.mkdir(parents=True, exist_ok=True)
         record_path = self.directory / "record.json"
         record_path.write_text(json.dumps(self.record, ensure_ascii=False), encoding="utf-8")
         worker = Path(__file__).with_name("swe_worker.py")
-        await self.checked([str(self.python), str(worker), str(record_path), str(self.directory / "spec.json")])
+        # 隔离脚本目录与 PYTHONPATH，避免本地 datasets.py 遮蔽评分器依赖的 datasets 包。
+        await self.checked([str(self.python), "-I", "-X", "utf8", str(worker), str(record_path), str(self.directory / "spec.json")])
         self.spec = json.loads((self.directory / "spec.json").read_text(encoding="utf-8"))
         if expected is None:
             # 本地已有官方镜像时直接冻结实际ID；只有缓存缺失才访问镜像仓库。
             try:
                 self.image = (await self.checked(["docker", "image", "inspect", "--format", "{{.Id}}", self.spec["image"]])).strip()
             except ValueError:
+                if local_images_only:
+                    raise ValueError("缺少研究所需的本地官方镜像") from None
                 if self.public_self_test:
                     raise ValueError("两题离线自测需要本机已缓存的固定官方镜像") from None
                 await self.checked(["docker", "pull", self.spec["image"]], 1200)
@@ -123,6 +151,8 @@ class RepositoryEnvironment:
             try:
                 self.image = (await self.checked(["docker", "image", "inspect", "--format", "{{.Id}}", expected["image_id"]])).strip()
             except ValueError:
+                if local_images_only:
+                    raise ValueError("本地预检镜像已失效，请重新准备") from None
                 # 本轮允许回收已登记的镜像；重新拉取后必须匹配预检时的不可变ID。
                 await self.checked(["docker", "pull", expected["image"]], 1200)
                 self.image = (await self.checked(["docker", "image", "inspect", "--format", "{{.Id}}", expected["image"]])).strip()
@@ -244,8 +274,8 @@ cp /tmp/harness-git.tar /export/baseline.git.tar
         name = self.sessions.get(key)
         if name is not None:
             result = await self.host(["docker", "rm", "-f", name], 30)
-            if result.get("exit_code") and "No such container" not in result.get("stderr", ""):
-                raise RuntimeError("试次容器清理未确认：" + name)
+            if result.get("exit_code") != 0 and "No such container" not in result.get("stderr", ""):
+                raise RepositoryCleanupError("试次容器清理未确认：" + name)
             self.sessions.pop(key)
 
     async def command(self, path: Path, argv: list[str], seconds: float, *, deadline: float | None = None,
@@ -253,15 +283,34 @@ cp /tmp/harness-git.tar /export/baseline.git.tar
         """在 path 的活动容器运行 Bash argv，返回原始进程回执。seconds 和可选绝对 deadline 共同限时。"""
         flags = [part for key, value in (env or {}).items() for part in ("-e", f"{key}={value}")]
         try:
-            result = await self.host(["docker", "exec", *flags, "-w", "/testbed", self.sessions[path.resolve()],
+            if deadline is not None and asyncio.get_running_loop().time() >= deadline:
+                raise TimeoutError
+            name = self.sessions[path.resolve()]
+            result = await self.host(["docker", "exec", *flags, "-w", "/testbed", name,
                                       "/bin/bash", *argv], seconds, deadline=deadline)
-        except (asyncio.CancelledError, TimeoutError):
+            if result.get("cleanup_status") in {"unknown", "incomplete"}:
+                raise RepositoryCleanupError("仓库命令宿主进程清理未确认")
+            if result.get("error_code") == "command_spawn_failed":
+                raise RepositoryEnvironmentError("宿主未能启动 Docker 命令")
+            if result.get("timed_out") or result.get("output_limit_exceeded"):
+                if deadline is not None and asyncio.get_running_loop().time() >= deadline:
+                    raise TimeoutError
+                # 停止整只容器以回收子进程。重新启动同一只容器能保留可写层中的临时用例和挂载的工作树。
+                async with asyncio.timeout_at(deadline):
+                    for action in (["stop", "--timeout", "0"], ["start"]):
+                        ack = await self.host(["docker", *action, name], 30, deadline=deadline)
+                        output = self.full_stdout(ack) if ack.get("stdout_ref") else ack.get("stdout", "")
+                        if (ack.get("exit_code") != 0 or ack.get("timed_out") or ack.get("cleanup_status")
+                                not in {"complete", "not_needed"} or name not in output.splitlines()):
+                            raise RepositoryCleanupError("试次容器恢复未确认：" + name)
+                result.update(exit_code=124 if result.get("timed_out") else 1, recovered=True, output_tail=self.output_tail(result),
+                              remaining_seconds=None if deadline is None else max(0, deadline - asyncio.get_running_loop().time()))
+        except (asyncio.CancelledError, TimeoutError, RepositoryCleanupError):
             await asyncio.shield(self.close_session(path))
             raise
-        if result.get("timed_out") or result.get("output_limit_exceeded"):
-            # 终止 docker exec 客户端不能证明容器中的进程停止。
+        if deadline is not None and asyncio.get_running_loop().time() >= deadline:
             await self.close_session(path)
-            raise TimeoutError("仓库命令中断，已销毁其试次容器")
+            raise TimeoutError
         return result
 
     async def verify_workspace(self, path: Path) -> None:
@@ -404,9 +453,14 @@ git --literal-pathspecs --no-pager diff --no-ext-diff --no-textconv "$@"
         if result.get("exit_code") == 97:
             return {"status": "failed", "reason": "patch_apply_failed", "stdout": stdout[-8000:], "stderr": stderr[-2000:]}
         if result.get("timed_out") or result.get("output_limit_exceeded") or result.get("exit_code") not in {0, 1}:
-            return {"status": "error", "reason": "grading_process_failed", "stderr": stderr[-4000:]}
+            # 保留宿主回执里的具体退出原因，便于区分评分超时、输出超限和其他进程故障。
+            return {"status": "error", "reason": "grading_process_failed", "stderr": stderr[-4000:],
+                    "timed_out": bool(result.get("timed_out")),
+                    "output_limit_exceeded": bool(result.get("output_limit_exceeded")),
+                    "exit_code": result.get("exit_code")}
         output = evidence / "official.json"
-        await self.checked([str(self.python), str(Path(__file__).with_name("swe_worker.py")),
+        # -I 忽略 PYTHONUTF8，Windows 下必须显式指定日志编码，避免上游按 GBK 读取。
+        await self.checked([str(self.python), "-I", "-X", "utf8", str(Path(__file__).with_name("swe_worker.py")),
             str(self.directory / "record.json"), str(output), str(log)])
         official = json.loads(output.read_text(encoding="utf-8"))
         status = "passed" if official["resolved"] else "failed" if official.get("tests_status") else "error"
@@ -425,81 +479,119 @@ class RepositoryExecutor:
         self.cleanup_status = "not_needed"  # 不确定容器清理会升级为unknown。
         self.artifact_refs = []  # 补丁由宿主单独采集，文件产物沿用Runner。
         self.permissions = None  # Runner绑定后用于逐次核验。
-        self.before_execute = None  # Runner记录实际调用开始的回调。
-        self.deadline: float | None = None  # Run 单调截止时间，转交文件工具核验。
-        self.cancelled_result: dict | None = None  # 当前文件工具取消留下的真实进程回执。
-        self.call_id = ""  # 当前调用的追溯编号。
+        self.run_deadline: float | None = None  # 运行总截止时间；在两次工具批次之间核对交付时仍有效。
         self.run_dir = None  # Runner绑定后存放可通过现有API回看的原始命令输出。
         self._emit_public_self_test: Callable[[str, dict], None] | None = None  # RunContext 的持久化事件入口。
         self._last_public_self_test: dict | None = None  # 最近自测回执，检查候选指纹前不作为收尾依据。
         self.delivery = None  # 仓库修复运行时由引擎指定证据目录，普通工具夹具不要求交付。
-        self.batch_count = 0  # 已执行工具的模型轮数，多工具同批只计一次。
-        self.closeout_patch = None  # 已在小额剩余预算时提醒过的已验证补丁 SHA。
+        self.batch_count = 0  # 已结算工具的批次数，仅用于定位本次工作树采样。
 
-    async def progress_feedback(self, remaining_turns: int | None = None) -> str | None:
-        """按工作树和剩余请求 remaining_turns 给出下一步；None 仅检查工作树，无需提示时返回 None。"""
+    async def progress_feedback(self, progress: Progress, budget: Remaining) -> str | None:
+        """将公开入口、候选及工作树事实写入 progress，按 budget 选择采样时机，返回当前建议。
+
+        采样错误保留 unknown，不根据空结果断言没有修改。已验证时重新读取选中补丁，
+        只有与交付回执同一指纹且没有已知风险时，才允许进入只读答复。
+        """
         if self.delivery is None:
             return None
         self.batch_count += 1
         fact = self.delivery.fact
-        if (remaining_turns is not None and 0 < remaining_turns <= 8 and fact.get("status") == "verified"
-                and fact.get("patch_sha256") and fact["patch_sha256"] != self.closeout_patch):
-            self.closeout_patch = fact["patch_sha256"]
-            return (f"剩余 {remaining_turns} 次模型请求。最近一次已验证补丁 {self.closeout_patch[:12]}，"
-                    f"文件 {fact.get('selected', [])}。"
-                    + (fact.get("coverage_review") or "若此后未改源码且没有新的失败证据，请现在用最终答复交付。"
-                       "若内容已变，重跑所选补丁后交付。"))
-        if self.batch_count % 8 or self.deadline and self.deadline - asyncio.get_running_loop().time() < 60:
-            return None
-        # Windows 绑定挂载逐文件扫描很慢；走实际送评的原生 Git 路径，输出仅含差异文件名。
-        self.delivery.folder.mkdir(parents=True, exist_ok=True)
-        try:
-            scan = await self.environment.patch(self.workspace, self.delivery.folder / f"progress-{self.batch_count}.paths",
-                                                names_only=True, deadline=self.deadline)
-        except (OSError, ValueError):
-            self.delivery.progress.append({"batch": self.batch_count, "state": "unavailable"})
-            return None
-        names = sorted(set(scan.split("\0")) - {""})
-        sources = [name for name in names if not any(part in {"test", "tests", "testing", "build", "dist", "__pycache__"}
-                   for part in PurePosixPath(name).parts)
-                   and not PurePosixPath(name).name.lower().startswith(("test_", "repro", ".tmp", "tmp_repro"))
-                   and PurePosixPath(name).suffix.lower() not in {".log", ".pyc", ".o", ".so"}]
-        state = "source" if sources else "auxiliary" if names else "empty"
-        receipt = {"batch": self.batch_count, "state": state, "paths": names[:12], "path_count": len(names)}
-        self.delivery.progress.append(receipt)
-        previous = self.delivery.progress[:-1]
-        # 同状态仅提醒首次及两次仍无进展时；保留后续采样，不消耗模型轮次反复催促。
-        repeats = sum(row["state"] == state for row in previous)
-        if repeats not in (0, 2):
-            return None
-        if state != "source":
-            return (f"第 {self.batch_count} 个工具批次，相对起始提交的改动为 {names[:5]}。"
-                    "请据已有源码提出一个能被测试推翻的修复假设，运行最小复现或做最小源码修改。"
-                    "若还缺信息，指出哪项观察能排除当前假设，再定向读取。")
-        if self.delivery.fact.get("status") != "verified":
-            return (f"工作树已有候选修改 {sources[:5]}。请从原始 issue 的用户操作重跑用例，"
-                    "核对覆盖路径、关联用法及回归后选择实际交付文件。")
-        return None
+        progress.entry = fact.get("status", "unverified")
+        progress.verified_sha = None
+        baseline = fact.get("baseline") or {}
+        if baseline.get("status") == "failed":
+            progress.evidence("baseline", baseline.get("script_sha256"))
+        comparison = fact.get("comparison") or {}
+        if comparison:
+            progress.evidence("comparison", [fact.get("patch_sha256"), comparison.get("status")])
+        risk = comparison.get("status") in {"regression", "inconclusive"}
+        if fact.get("patch_sha256"):
+            progress.evidence("candidate", [fact["patch_sha256"], progress.entry])
+        if progress.entry == "verified" and self.delivery.selected:
+            patch = await self.environment.patch(self.workspace, self.delivery.folder / "selected.patch",
+                                                 self.delivery.selected, deadline=self.run_deadline)
+            progress.entry = self.delivery.final(patch)["status"]
+            if progress.entry == "verified" and not (risk or fact.get("coverage_review") or fact.get("next_action")):
+                progress.verified_sha = fact["patch_sha256"]
+                progress.candidate = "source"
+                return "已选文件与原入口复验通过的补丁一致。仅说明修改、已做的验证和限制，勿声称外部评分已通过。"
+        if progress.should_scan(budget) and budget.seconds > 15:
+            self.delivery.folder.mkdir(parents=True, exist_ok=True)
+            progress.scanned_at, progress.dirty = progress.calls, False
+            try:
+                scan = await self.environment.patch(self.workspace, self.delivery.folder / f"progress-{self.batch_count}.paths",
+                                                    names_only=True, deadline=self.run_deadline)
+            except (OSError, ValueError):
+                progress.candidate = "unknown"
+                self.delivery.progress.append({"batch": self.batch_count, "tools": progress.calls, "state": "unavailable"})
+            else:
+                names = sorted(set(scan.split("\0")) - {""})
+                sources = [name for name in names if name not in self.delivery.repro_paths and name != "harness-repro.py"
+                           and not {"test", "tests", "testing", "build", "dist", "__pycache__"}.intersection(PurePosixPath(name).parts)
+                           and not PurePosixPath(name).name.lower().startswith(("test_", "repro", ".tmp", "tmp_repro"))
+                           and PurePosixPath(name).suffix.lower() not in {".log", ".pyc", ".o", ".so"}]
+                progress.candidate = "source" if sources else "auxiliary" if names else "empty"
+                if sources:
+                    progress.evidence("sources", sources)
+                self.delivery.progress.append({"batch": self.batch_count, "tools": progress.calls,
+                                               "state": progress.candidate, "paths": names[:12], "path_count": len(names)})
+        if progress.candidate == "source":
+            progress.phase = "verify"
+        elif baseline.get("status") == "failed":
+            progress.phase = "edit"
+        elif baseline or progress.candidate == "auxiliary":
+            progress.phase = "reproduce"
+        else:
+            progress.phase = "explore"
+        if risk:
+            return comparison.get("next_action") or "公开对照结果仍有风险，请检查回归或对照失败原因。"
+        if fact.get("next_action") or fact.get("coverage_review"):
+            return fact.get("next_action") or fact["coverage_review"]
+        if progress.phase == "verify":
+            return ("已有候选。若已有公开测试失败，先用 harness-compare 指定源码对照基线，排查原有失败；"
+                    "再用 harness-deliver 选择源码并复验。")
+        if progress.phase == "edit":
+            return "基线已经复现，先完成可验证的最小修复，再用 harness-deliver 选择文件复验。"
+        return "用仓库相对路径 harness-repro.py 和 harness-reproduce 登记最小复现，明确实际值与期望值。"
 
-    async def delivery_feedback(self) -> str | None:
-        """重新核对当前选中补丁；未验证时返回给模型的下一步说明，已验证或未启用返回 None。"""
+    async def delivery_feedback(self, *, expected_sha: str | None = None) -> str | None:
+        """复核选中文件的补丁；expected_sha 非空代表只读收尾，只检查身份，不自动重跑或替换证据。
+
+        返回 None 表示验证无阻塞或未启用，字符串说明未完成的下一步；普通候选变化时允许重新核验。
+        """
         if self.delivery is None:
             return None
         if self.delivery.fact.get("next_action"):
             return self.delivery.fact["next_action"]
         if self.delivery.selected:
-            patch = await self.environment.patch(self.workspace, self.delivery.folder / "selected.patch", self.delivery.selected)
-            if self.delivery.final(patch)["status"] == "verified":
-                return self.delivery.fact.get("coverage_review")
-        return "仓库入口尚未验证。若预算允许，请用 harness-reproduce 冻结复现，用 harness-deliver 选择文件并重跑。如实说明仍受阻的地方。"
+            patch = await self.environment.patch(self.workspace, self.delivery.folder / "selected.patch", self.delivery.selected,
+                                                 deadline=self.run_deadline)
+            checked = self.delivery.final(patch)
+            if expected_sha is not None and checked.get("submitted_sha256") != expected_sha:
+                return "交付期间补丁已变化，原入口复验失效。"
+            if checked["status"] == "candidate_changed" and expected_sha is None:
+                async with asyncio.timeout_at(self.run_deadline):
+                    try:
+                        checked = await self.delivery.candidate(list(self.delivery.selected), self.inner.config.limits.command_timeout_seconds)
+                    except ValueError as error:
+                        return str(error)
+            if checked["status"] == "verified":
+                comparison = checked.get("comparison") or {}
+                if comparison.get("status") in {"regression", "inconclusive"}:
+                    return comparison.get("next_action") or "公开测试对照未排除回归。"
+                return checked.get("coverage_review")
+        if self.delivery.fact.get("baseline", {}).get("status") == "failed":
+            return "基线已复现。用 harness-deliver 选择改动文件并复验；若已复验仍失败，请检查返回的实际值。"
+        return "仓库入口尚未验证。请按用户操作登记复现用例，必要时说明阻塞原因。"
 
     @property
     def public_self_test_available(self) -> bool:
         """返回当前执行器是否启用且完成冻结公开自测；仅读取固定环境。"""
         return bool(getattr(self.environment, "public_self_test_metadata", None))
 
-    def bind_public_self_test_events(self, emit: Callable[[str, dict], None]) -> None:
-        """绑定当前 RunContext 的 emit；只记录公开自测事实，不合成模型工具请求。"""
+    def bind_public_self_test_events(self, emit: Callable[[str, dict], None], *, deadline: float | None = None) -> None:
+        """绑定 emit 及本 Run 的单调时钟绝对 deadline；None 表示独立调用无额外期限。"""
+        self.run_deadline = deadline
         self._emit_public_self_test = emit
 
     def public_self_test_facts(self, *, emit_invalidation: bool = True) -> dict | None:
@@ -543,23 +635,24 @@ class RepositoryExecutor:
                 self.artifact_refs.append(captured)
         return captures
 
-    async def run_public_self_test(self, *, source: str = "handoff", timeout_seconds: float = MAX_PUBLIC_SELF_TEST_SECONDS) -> dict:
+    async def run_public_self_test(self, *, source: str = "handoff", timeout_seconds: float = MAX_PUBLIC_SELF_TEST_SECONDS, call: ToolInvocation | None = None) -> dict:
         """对当前候选执行冻结公开用例并返回扁平回执，原始日志随 Run 保存。
 
         source 是发起方，handoff 由宿主在工具额度接纳后调用，model 已走模型工具批次。
-        timeout_seconds 是执行秒数且最多三十秒，同时受当前 Run 的绝对截止时间限制。
+        timeout_seconds 是执行秒数且最多三十秒，call 仅在模型调用时指定，固定追溯编号和截止时间。
         """
         started = asyncio.get_running_loop().time()
         base = {"self_test_id": uuid4().hex, "selector": PYTEST_SELF_TEST_NODE, "source": source,
                 "candidate_sha256": None, "exit_code": None, "tests_run": 0, "artifact_refs": []}
-        if source == "model":
-            base["call_id"] = self.call_id
+        if call is not None:
+            base["call_id"] = call.call_id
         if (not self.public_self_test_available or self.permissions is None
                 or "run_command" not in self.inner.config.tools or self.permissions.decision("run_command") != "allow"):
             return {**base, "status": "not_run", "reason": "permission_denied", "elapsed_ms": 0}
         seconds = min(timeout_seconds, self.inner.config.limits.command_timeout_seconds, MAX_PUBLIC_SELF_TEST_SECONDS)
-        if self.deadline is not None:
-            seconds = min(seconds, self.deadline - started)
+        deadline = call.deadline if call is not None else self.run_deadline
+        if deadline is not None:
+            seconds = min(seconds, deadline - started)
         if seconds <= 0:
             return {**base, "status": "not_run", "reason": "self_test_timeout", "elapsed_ms": 0}
         if self._emit_public_self_test:
@@ -587,7 +680,7 @@ class RepositoryExecutor:
             self._last_public_self_test = fact
             if self._emit_public_self_test:
                 self._emit_public_self_test("public_self_test_finished", fact)
-            self.cancelled_result = {**_error("tool_cancelled", "公开自测被取消"), "data": {"public_self_test": fact}}
+            error.harness_tool_receipt = {**tool_error("tool_cancelled", "公开自测被取消"), "data": {"public_self_test": fact}}
             raise
         fact.setdefault("elapsed_ms", round((asyncio.get_running_loop().time() - started) * 1000))
         self._last_public_self_test = fact
@@ -605,15 +698,27 @@ class RepositoryExecutor:
             if item["function"]["name"] == "run_command":
                 item["function"]["description"] = "在无网络Linux容器/testbed运行argv，cwd为相对目录；python使用已安装项目环境；只支持前台执行。"
                 item["function"]["parameters"]["properties"]["background"]["const"] = False
+                if self.delivery is not None:
+                    item["function"]["description"] += (
+                        "仓库根目录下用 harness-reproduce 登记相对路径脚本、harness-deliver 选文件，"
+                        "harness-compare 可对照一个已有公开测试。"
+                    )
                 if self.public_self_test_available:
                     item["function"]["description"] += (
                         f"本题受控公开自测请以 argv={json.dumps(list(PYTEST_SELF_TEST_ARGV))}、cwd='.' 调用。"
                     )
         return definitions
 
-    def bind_context(self, archive) -> None:
-        """把宿主archive交既有只读read_context；不挂载到命令容器，返回None。"""
-        self.inner.bind_context(archive)
+    def tool_sources(self) -> dict[str, str]:
+        """返回本试次可见工具来源；仓库命令实际由无网络容器适配器执行，文件工具沿用运行插件。"""
+        sources = self.inner.tool_sources()
+        if "run_command" in sources:
+            sources["run_command"] = "evaluation.repository"
+        return sources
+
+    def bind_context(self, archive, messages: list[dict]) -> None:
+        """绑定宿主 archive 与原始 messages 供历史工具使用；返回 None，不挂载到命令容器。"""
+        self.inner.bind_context(archive, messages)
 
     def bind_run(self, run_dir: Path, emit=None) -> None:
         """绑定run_dir以存放可点击的命令原始输出；emit由Runner提供但不启用宿主命令控制器。"""
@@ -621,18 +726,45 @@ class RepositoryExecutor:
         self.inner.bind_run(run_dir)
 
     async def execute(self, name: str, arguments_json: str) -> dict:
-        """按name校验arguments_json并执行；返回统一回执，失败不退回宿主执行命令。"""
-        self.cancelled_result = None
-        self.inner.permissions, self.inner.before_execute, self.inner.call_id = self.permissions, self.before_execute, self.call_id
-        self.inner.deadline = self.deadline
+        """独立执行 name 的 JSON 参数；没有 Run 时仍经过相同的逐次授权和容器边界。"""
+        return await self.invoke(name, arguments_json, ToolInvocation())
+
+    async def _entry_command(self, argv: list[str], seconds: float) -> dict:
+        """执行已授权的仓库协议 argv，seconds 为容器秒数上限。返回独立快照，防止后续操作改写历史回执。"""
+        from copy import deepcopy
+
+        action, *paths = argv
+        if action == "harness-reproduce" and len(paths) <= 1:
+            fact = await self.delivery.register(seconds, *paths)
+            error = fact.get("next_action")
+        elif action == "harness-deliver":
+            fact = await self.delivery.candidate(paths, seconds)
+            error = None
+            if fact["status"] != "verified":
+                error = (fact["candidate"].get("next_action")
+                         or "候选未通过同一入口验证，请对照实际值、预期值和入口路径修正实现。")
+        elif action == "harness-compare" and len(paths) >= 2:
+            comparison = await self.delivery.compare(paths[0], paths[1], seconds, paths[2:])
+            # 对照结果独立封装，不能把公开测试的失败或通过计作入口复现或交付。
+            fact = {"comparison": comparison}
+            error = comparison["next_action"] if comparison["status"] in {"regression", "inconclusive"} else None
+        else:
+            raise ValueError("harness-reproduce 接受一个相对脚本路径，harness-compare 需要运行器、单个公开测试及源码路径。")
+        if error:
+            code = "comparison_error" if action == "harness-compare" else "reproduction_error"
+            return {**tool_error(code, error), "data": deepcopy(fact)}
+        return {"ok": True, "data": deepcopy(fact), "error": None, "truncated": False, "artifact_refs": []}
+
+    async def invoke(self, name: str, arguments_json: str, call: ToolInvocation) -> dict:
+        """在 call 固定的日志与期限内执行 name，回传工具回执；容器故障不会回退宿主命令。"""
+        self.inner.permissions = self.permissions
         if name != "run_command":
             try:
-                result = await self.inner.execute(name, arguments_json)
+                result = await self.inner.invoke(name, arguments_json, call)
                 if name in {"write_file", "edit_file"} and result.get("ok"):
                     self.public_self_test_facts()
                 return result
             finally:
-                self.cancelled_result = self.inner.cancelled_result
                 self.cleanup_status = max(self.cleanup_status, self.inner.cleanup_status, key=_CLEANUP_RANK.__getitem__)
                 for reference in self.inner.artifact_refs:
                     if reference not in self.artifact_refs:
@@ -641,29 +773,25 @@ class RepositoryExecutor:
             args = RunCommandArguments.model_validate_json(arguments_json)
             cwd = Workspace(self.workspace, self.inner.runs_root).resolve(args.cwd, must_exist=True)
             if name not in self.inner.config.tools or args.background or self.permissions is None or self.permissions.decision(name) != "allow":
-                return _error("permission_denied", "本轮容器仅允许已授权的前台命令")
-            if self.before_execute:
-                self.before_execute()
+                return tool_error("permission_denied", "本轮容器仅允许已授权的前台命令")
+            call.started()
             relative = cwd.relative_to(self.workspace).as_posix()
-            if self.delivery is not None and args.argv[0] in {"harness-reproduce", "harness-deliver"}:
+            if self.delivery is not None and args.argv[0] in {"harness-reproduce", "harness-deliver", "harness-compare"}:
                 seconds = self.inner.config.limits.command_timeout_seconds
-                if self.deadline is not None:
-                    seconds = min(seconds, self.deadline - asyncio.get_running_loop().time())
+                if call.deadline is not None:
+                    seconds = min(seconds, call.deadline - asyncio.get_running_loop().time())
                 if seconds <= 0:
                     raise TimeoutError
                 try:
-                    async with asyncio.timeout(seconds):
-                        if args.argv == ["harness-reproduce"]:
-                            fact = await self.delivery.register(seconds)
-                        elif args.argv[0] == "harness-deliver":
-                            fact = await self.delivery.candidate(args.argv[1:], seconds)
-                        else:
-                            raise ValueError("harness-reproduce 无需参数")
+                    if relative != ".":
+                        raise ValueError("仓库协议要求 cwd 为 .，所有文件相对仓库根目录指定。")
+                    async with asyncio.timeout_at(call.deadline):
+                        return await self._entry_command(args.argv, seconds)
                 except ValueError as error:
-                    return _error("reproduction_error", str(error))
-                return {"ok": True, "data": fact, "error": None, "truncated": False, "artifact_refs": []}
+                    code = "comparison_error" if args.argv[0] == "harness-compare" else "reproduction_error"
+                    return tool_error(code, str(error))
             if self.public_self_test_available and relative == "." and tuple(args.argv) == PYTEST_SELF_TEST_ARGV:
-                fact = await self.run_public_self_test(source="model")
+                fact = await self.run_public_self_test(source="model", call=call)
                 return {"ok": fact["status"] == "passed", "data": {"public_self_test": fact, "exit_code": fact["exit_code"],
                         "timed_out": fact["status"] == "timed_out", "cleanup_status": self.cleanup_status},
                         "error": None if fact["status"] == "passed" else {
@@ -671,23 +799,32 @@ class RepositoryExecutor:
                         }, "artifact_refs": fact["artifact_refs"]}
             command = 'source /opt/miniconda3/bin/activate testbed && cd "/testbed/$1" && shift && exec "$@"'
             result = await self.environment.command(self.workspace, ["-c", command, "agent", relative, *args.argv],
-                self.inner.config.limits.command_timeout_seconds, deadline=self.deadline)
+                self.inner.config.limits.command_timeout_seconds, deadline=call.deadline)
             self.cleanup_status = max(self.cleanup_status, "complete", key=_CLEANUP_RANK.__getitem__)
             # 非预设命令可能写工作区；只有候选指纹未变时才保留之前的自测事实。
             self.public_self_test_facts()
             captures = self._save_command_output(result)
             code = result.get("error_code")
+            if result.get("recovered") and self.delivery:
+                self.delivery.recoveries.append({"batch": self.batch_count + 1, "reason": code,
+                                                 "remaining_seconds": result.get("remaining_seconds")})
             if not code and result.get("exit_code") != 0:
                 code = "command_nonzero_exit"
             return {"ok": result.get("exit_code") == 0, "data": result,
-                    "error": None if code is None else {"code": code, "message": "容器命令未成功"}, "truncated": bool(result.get("truncated")),
+                    "error": None if code is None else {"code": code, "message": "进程已清理，工作树已保留，请依据输出继续。" if result.get("recovered") else "容器命令未成功"}, "truncated": bool(result.get("truncated")),
                     "artifact_refs": captures}
         except WorkspaceError as error:
-            return _error(error.code, error.message)
+            return tool_error(error.code, error.message)
+        except RepositoryCleanupError as error:
+            self.cleanup_status = "unknown"
+            return {"ok": False, "data": {"cleanup_status": "unknown"}, "truncated": False,
+                    "error": {"code": "cleanup_unconfirmed", "message": str(error)}}
+        except RepositoryEnvironmentError as error:
+            return tool_error("repository_environment_error", str(error))
         except TimeoutError:
             raise
         except (ValueError, OSError):
-            return _error("invalid_arguments", "容器命令参数或工作目录无效")
+            return tool_error("invalid_arguments", "容器命令参数或工作目录无效")
         except BaseException:
             self.cleanup_status = max(self.cleanup_status, "unknown", key=_CLEANUP_RANK.__getitem__)
             raise

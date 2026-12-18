@@ -474,7 +474,7 @@ export function McpSettings() {
                     </Form.Item>
                   </>
                 )}
-                <Space>
+                <Space wrap>
                   <Form.Item name="startup_timeout_seconds" label="连接超时（秒）">
                     <InputNumber min={1} max={120} />
                   </Form.Item>

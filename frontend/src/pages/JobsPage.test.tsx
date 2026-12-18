@@ -83,6 +83,23 @@ it('暂停队列只在用户明确点击时恢复', async () => {
   await waitFor(/* 不因刷新重复恢复。 */ () => expect(resumeQueue).toHaveBeenCalledOnce());
 });
 
+/** 队列入口只查询作业；读回宿主提交时间和作业编号，浏览不改变调度状态。 */
+it('从队列标题打开尚未执行的作业并返回列表', async () => {
+  const user = userEvent.setup();
+  const snapshot = await getJobs();
+  const job = { ...snapshot.items[0], created_at: '2026-11-06T09:00:00+08:00' };
+  vi.mocked(getJobs).mockResolvedValue({ ...snapshot, items: [job] });
+  vi.mocked(getJob).mockResolvedValue(job);
+  show();
+  await user.click(await screen.findByRole('link', { name: job.title }));
+  expect(await screen.findByRole('heading', { name: '作业详情' })).toBeVisible();
+  expect(await screen.findByTitle('作业编号')).toHaveTextContent(job.id);
+  expect(screen.getByTitle(/^提交于/)).toHaveAttribute('datetime', job.created_at);
+  await user.click(screen.getByRole('link', { name: '返回运行队列' }));
+  expect(await screen.findByRole('heading', { name: '运行队列' })).toBeVisible();
+  expect(jobAction).not.toHaveBeenCalled();
+});
+
 it('中断接续在明确点击时提交，断线重试沿用同一编号', async () => {
   const user = userEvent.setup();
   const queue = await getJobs();
@@ -259,4 +276,31 @@ it('停止一项等待清理时仍可停止另一项独立运行', async () => {
   expect(jobAction).toHaveBeenCalledWith('first', 'cancel');
   expect(jobAction).toHaveBeenCalledWith('second', 'cancel');
   finishFirst({ ...makeJob(), id: 'first', status: 'cancelled' });
+});
+
+it('审阅进化作业返回对应的审阅实验', /* 两类任务共用作业类型，入口需保留策略对象。 */ async () => {
+  const snapshot = await getJobs();
+  vi.mocked(getJobs).mockResolvedValue({
+    ...snapshot,
+    // 沿用队列中尚未执行的任务。已完成的运行会自动归回实验页。
+    items: [
+      { ...snapshot.items[0], kind: 'evaluation', evolution_target: 'review', evolution_id: 'review-id' },
+    ],
+  });
+  show();
+  expect(await screen.findByRole('link', { name: '查看实验' })).toHaveAttribute(
+    'href', '/evaluations?lab=evolution&kind=review&id=review-id',
+  );
+});
+
+it('托管失败时停留在作业详情，从回执可以返回原工单', /* 错误信息不能被跳转吞掉。 */ async () => {
+  vi.mocked(getJob).mockResolvedValue({
+    ...makeJob(), kind: 'forge', id: 'publish', issue_id: 'issue-a', status: 'failed',
+    error: '未取得 GitHub 回执', execution_status: 'failed',
+  });
+  show('/jobs/publish');
+  expect(await screen.findByText('未取得 GitHub 回执')).toBeVisible();
+  expect(screen.getByRole('link', { name: '查看工单' })).toHaveAttribute(
+    'href', '/issues/issue-a#forge-delivery',
+  );
 });

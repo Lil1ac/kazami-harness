@@ -13,7 +13,7 @@ from agent_harness.work.tasks import TaskError
 
 
 # 首版核对本机文件与命令证据。带有其他效果的工具批次留给相应的原有审阅流程。
-READ_TOOLS = frozenset({"read_file", "search_files", "list_files", "read_context"})
+READ_TOOLS = frozenset({"read_file", "search_files", "list_files", "read_context", "open_scope", "close_scope"})  # 范围只以成功回执为准；中断时没有待重放的外部动作。
 WRITE_TOOLS = frozenset({"edit_file", "write_file"})
 COMMAND_TOOLS = frozenset({"run_command", "read_command", "wait_command", "stop_command"})
 SAFE_CLEANUP = frozenset({"complete", "not_needed"})
@@ -57,6 +57,15 @@ def _command_boundary(history: RunHistory) -> None:
     if any(record["status"] not in {"completed", "failed", "cancelled"} or record["cleanup_status"] not in SAFE_CLEANUP
            for record in commands.values()):
         raise TaskError("recovery_command_unknown", "有命令尚无可信结束与清理记录，请先核对本机进程。")
+    if (any(e.type == "issue_baseline_started" for e in history.events)
+            and not any(e.type == "issue_baseline_result" and e.payload["verification"]["cleanup_status"] in SAFE_CLEANUP
+                        for e in history.events)):
+        raise TaskError("recovery_verification_unknown", "修前复现尚无可信清理记录，请先核对本机进程。")
+    build = next((e for e in reversed(history.events) if e.type in {"issue_build_started", "issue_build_result"}), None)
+    if build and (build.type != "issue_build_result" or build.payload["verification"]["cleanup_status"] not in SAFE_CLEANUP):
+        raise TaskError("recovery_verification_unknown", "项目构建尚无可信清理记录，请先核对本机进程。")
+    if build:
+        raise TaskError("recovery_verification_finished", "构建已有回执，交付未收尾，请核对原始构建记录。")
     if any(event.type == "verification_started" for event in history.events):
         detail = next((event.payload["verification"] for event in reversed(history.events) if event.type == "verification_result"), None)
         if detail is None or detail["cleanup_status"] not in SAFE_CLEANUP:

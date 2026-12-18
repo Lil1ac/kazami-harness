@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import type { Ref } from 'react';
-import { Alert, Button, Checkbox, Drawer, Input, Select, Popover, Tooltip } from 'antd';
+import { Alert, Button, Checkbox, Input, Select, Popover, Tooltip } from 'antd';
 import {
   ArrowDownOutlined,
   ArrowUpOutlined,
@@ -9,13 +9,15 @@ import {
   AuditOutlined,
   TeamOutlined,
   StopOutlined,
+  ThunderboltOutlined,
   PauseOutlined,
   SettingOutlined,
   PlayCircleOutlined,
 } from '@ant-design/icons';
 import './ConversationComposer.css';
 import { ModeSelect } from './ModeSelect';
-import { phaseLabel, modelFailureLabel } from '../format';
+import { phaseLabel, executionFailureLabel } from '../format';
+import { useWorkerNode } from '../hooks/useWorkerNode';
 import { useConversationSend } from '../hooks/useConversationSend';
 import { useProjectFileDraft } from '../hooks/useProjectFileDraft';
 import { useRuntimeControl } from '../hooks/useRuntimeControl';
@@ -23,19 +25,23 @@ import { RuntimePanel } from './RuntimePanel';
 import { useRunPlanning } from '../hooks/useRunPlanning';
 import { MarkdownMessage } from './MarkdownMessage';
 import { TurnActivity } from './TurnActivity';
+import { runSummary } from './RunStatus';
+import { hasService, type CompositionSnapshot } from '../composition';
 import { SkillSelector } from './SkillSelector';
 import { McpSelector } from './McpSelector';
 import type { McpToolOption } from '../mcpTypes';
-import { PlanningPanel } from './PlanningPanel';
-import { PermissionPanel, PermissionSelect } from './PermissionPanel';
+import { ConversationReview } from './ConversationReview';
+import { DeliverySwitch } from './DeliverySwitch';
+import { PermissionSelect } from './PermissionPanel';
 import { MemoryPanel, SaveMemoryButton } from './MemoryPanel';
 import { Link } from 'react-router';
-import type { ConversationTurn, ConversationView, RunEvent, RunView, SkillOption } from '../types';
+import type { ConversationTurn, ConversationView, OptionsResponse, RunEvent, RunView, SkillOption } from '../types';
 import { maxFollowupLength, pendingDecisionLabel, runDelivery } from '../conversation';
-import { failureDraft } from '../runOutput';
+import { checkLabel, failureDraft, type CheckKind } from '../runOutput';
 import type { FailureEvidence, OutputTarget } from '../runOutput';
-import { modelLabel } from '../modelSelection';
+import { modelChoices, modelChoiceValue, modelLabel } from '../modelSelection';
 import { ExecutionContext } from './ExecutionContext';
+import { ReviseIssue } from './IssueEditor';
 import { ConversationSearch } from './ConversationSearch';
 import { HistoricalFileReferences, ProjectReferences } from './ProjectReferences';
 
@@ -46,8 +52,11 @@ export interface ConversationComposerHandle {
 
 /** 对话工作区输入；run始终为最新轮，查看旧轮通过onInspect单独选择右侧记录。 */
 interface ConversationPanelProps {
+  issueCommands?: Record<string, string>; // 最新轮所属项目的可选检查，修订时按登记名称提交。
   ref?: Ref<ConversationComposerHandle>; // 详情可把失败记录追加到现有输入。
   mcpTools?: McpToolOption[]; // 仅供下一轮选择，不覆盖当轮历史。
+  composition?: CompositionSnapshot; // 当前宿主快照，控制下一轮可选择的能力。
+  modelProviders?: OptionsResponse['model_providers']; // 当前可用的连接目录，用于下一条普通消息。
   run?: RunView; // 最新快照暂缺时保留消息与编辑，确认旧请求之外禁止新提交。
   conversation: ConversationView; // 当前会话的有序消息与继续条件。
   events: RunEvent[]; // 最新轮共享订阅，不为每条消息创建SSE。
@@ -64,18 +73,21 @@ interface ConversationPanelProps {
   stopping?: boolean; // 宿主正在清理或取消请求尚未返回。
 }
 
-/** 简洁说明单轮真实结论；未知和未验收不被展示为成功。 */
+/** 根据单轮结果生成文本；kind 为创建会话时的来源，缺失时仅使用中性的检查术语。 */
 function turnStatus(
   status: string | null,
-  validation: string | null,
+  validation: ConversationTurn['validation_status'],
   interrupted = false,
   reason?: string | null,
+  kind?: CheckKind | null,
 ): string {
-  if (!interrupted && status === 'failed' && modelFailureLabel(reason))
-    return modelFailureLabel(reason)!;
+  const failure = executionFailureLabel(reason);
+  if (!interrupted && (status === 'failed' || status === 'limit_exceeded') && failure)
+    return failure;
   if (!interrupted && reason === 'planning_complete') return '规划已结束';
   if (!interrupted && reason === 'plan_rejected') return '已拒绝计划';
   if (!interrupted && reason === 'user_paused') return '已暂停';
+  if (!interrupted && status === 'waiting_input') return '当轮等待确认';
   const labels: Record<string, string> = {
     created: '已创建',
     running: '执行中',
@@ -84,36 +96,34 @@ function turnStatus(
     cancelled: '已取消',
     timed_out: '已超时',
     limit_exceeded: '达到运行限制',
-    waiting_input: '等待你的决定',
   };
-  const checks: Record<string, string> = {
-    passed: '检查通过',
-    failed: '检查未通过',
-    error: '检查运行异常',
-    unverified: '未验收',
-  };
-  return `${interrupted ? '运行已中断' : status ? labels[status] || status : '记录待确认'}${validation ? ` · ${checks[validation] || validation}` : ''}`;
+  return `${interrupted ? '运行已中断' : status ? labels[status] || status : '记录待确认'}${validation ? ` · ${checkLabel(validation, kind, reason)}` : ''}`;
 }
 
 /** 展示一轮用户要求对应的执行、回答和详情；历史轮只读取原记录。 */
 function TurnMessage({
   turn,
   run,
+  sourceKind,
   latestId,
   events,
   onInspect,
   readOnly,
+  memoryEnabled,
   onRevealActivity,
 }: {
   turn: ConversationTurn; // 本轮唯一已接纳运行及独立结果。
   run?: RunView; // 最新运行快照，缺省时不伪造活动状态。
+  sourceKind?: RunView['source_kind']; // 会话创建时固定的来源，可缺省，与整理归属无关。
   latestId: string; // 唯一实时订阅对应的运行。
   events: RunEvent[]; // 最新运行共享的真实事件。
   onInspect: ConversationPanelProps['onInspect']; // 只改变检查器选择。
   readOnly: boolean; // 归档会话仍展示旧消息，但不提供会话写入入口。
+  memoryEnabled: boolean; // 当前宿主有记忆能力才可保存回答。
   onRevealActivity: () => void; // 用户展开过程时暂停自动滚动。
 }) {
   const selected = turn.run_id === run?.run_id;
+  const awaitingDecision = selected && Boolean(pendingDecisionLabel(run)); // 待决定的具体内容紧接在执行过程后展示。
   const answer = selected && run?.active ? null : turn.final_answer; // 宿主检查和自动修复结束前，文字仍属于过程。
   const interrupted = turn.interrupted ?? (selected && Boolean(run?.interrupted));
   const delivery = selected && run ? runDelivery(run) : turn.delivery;
@@ -124,7 +134,7 @@ function TurnMessage({
     <div className="assistant-message">
       <div className="assistant-content">
         <div className="assistant-heading">
-          <strong>Agent</strong>
+          <strong><ThunderboltOutlined aria-hidden="true" /> Agent</strong>
           <span>第 {turn.turn_index} 轮</span>
           <button
             type="button"
@@ -151,13 +161,11 @@ function TurnMessage({
               onInspect(turn.run_id, 'diagnostics')
           }
         />
-        {selected && run?.result.planning.pending?.kind === 'question' ? (
-          <p className="message-waiting">需要你确认下面的问题。</p>
-        ) : answer ? (
+        {awaitingDecision && run?.result.planning.pending?.kind === 'question' ? null : answer ? (
           <div data-find-part="answer">
             <MarkdownMessage text={answer} />
           </div>
-        ) : selected && run?.active ? null : (
+        ) : awaitingDecision || (selected && run?.active) ? null : (
           <p className="message-waiting">
             {turn.execution_status
               ? turnStatus(turn.execution_status, null, interrupted, turn.stop_reason) +
@@ -166,9 +174,11 @@ function TurnMessage({
           </p>
         )}
         <div className="message-actions">
-          {(!selected || !run?.active) && (
+          {!awaitingDecision && (!selected || !run?.active) && (
             <div className="turn-delivery" role="group" aria-label="本轮交付">
-              <span>{turnStatus(execution, validation, interrupted, reason)}</span>
+              <span>{selected && run
+                ? runSummary(run).label
+                : turnStatus(execution, validation, interrupted, reason, run?.issue ? 'regression' : sourceKind)}</span>
               {(delivery && (delivery.changed_files ?? 0) > 0) || (selected && run?.project) ? (
                 <button
                   type="button"
@@ -211,11 +221,12 @@ function TurnMessage({
               )}
             </div>
           )}
-          {answer && !readOnly && <SaveMemoryButton runId={turn.run_id} text={answer} />}
+          {answer && !awaitingDecision && memoryEnabled && !readOnly && <SaveMemoryButton runId={turn.run_id} text={answer} />}
         </div>
         <RuntimePanel
           runId={turn.run_id}
           active={Boolean(selected && run?.active)}
+          completed={execution === 'completed' && !interrupted && !awaitingDecision}
           readOnly={readOnly || !selected}
           onOpenOutput={
             /* 从会话摘要直达该轮实际命令。 */ (target) => onInspect(turn.run_id, 'output', target)
@@ -244,6 +255,9 @@ export function ConversationPanel({
   stopping = false,
   skills = [],
   mcpTools = [],
+  modelProviders = {},
+  issueCommands = {},
+  composition = run?.composition,
 }: ConversationPanelProps) {
   const referenceTarget =
     run && run.run_id === conversation.latest_run_id ? { run_id: run.run_id } : undefined;
@@ -251,6 +265,8 @@ export function ConversationPanel({
     'harness-chat:' + conversation.session_id,
     referenceTarget,
   );
+  const worker = useWorkerNode();
+  const viewer = worker?.role === 'viewer';
   const send = useConversationSend(
     conversation.session_id,
     run,
@@ -260,12 +276,32 @@ export function ConversationPanel({
       onConfirmed(view);
     },
     references.items,
+    modelProviders,
   );
+  const nextModels = modelChoices(modelProviders).map(/* 目录可保留缺少凭据的连接，提交前只允许切至可用端点。 */ (choice) => {
+    const service = modelProviders[choice.selection.provider];
+    return { ...choice, disabled: service.auth === 'bearer' && !service.key_configured };
+  });
   const runtime = useRuntimeControl(run?.run_id, Boolean(run?.active));
   const { tasks, planning } = useRunPlanning(run);
   const decisionLabel = pendingDecisionLabel(run);
+  const modelLocked = Boolean(!run || run.active || run.interrupted || run.result.stop_reason === 'user_paused'
+    || decisionLabel || send.pending || send.permissionBlocked || !conversation.can_continue);
   const decisionVisible = decisionOpen && Boolean(decisionLabel);
   const pendingAction = run?.result.permissions.pending;
+  const reviewing = Boolean((send.permissionBlocked || planning?.pending) && !run?.active);
+  const runtimeInput = Boolean(run?.active || runtime.pending);
+  const delivery = runtime.pending?.delivery ?? runtime.delivery; // 重试时界面和原始投递意图保持一致。
+  const paused = run?.result.stop_reason === 'user_paused';
+  const compact = reviewing || paused;
+  const pendingReview = Boolean(send.pending?.body.decision || send.pending?.body.action_decision);
+  const reviewFeedback = Boolean(decisionLabel && (pendingReview || decisionVisible || (reviewing && send.error)));
+  const separateRetry = send.confirming && !reviewFeedback && (compact || pendingReview); // 不允许普通回车确认授权。
+  const canSubmit = runtimeInput
+    ? conversation.management.state === 'active' && !runtime.sending &&
+      (Boolean(runtime.pending) || (!stopping && !runtime.pausing && !references.items.length &&
+        Boolean(send.text.trim()) && send.text.length <= 16000 && runtime.query.data?.state?.status === 'running'))
+    : send.canSend && !compact && !pendingReview;
   const executionMode = run?.execution_mode ?? conversation.source?.execution_mode;
   const executionProject = conversation.source?.label || run?.project?.project_label || '执行目录';
   const viewport = useRef<HTMLDivElement>(null); // 唯一消息纵向滚动区域。
@@ -282,7 +318,7 @@ export function ConversationPanel({
       appendFailure(evidence) {
         if (
           !run ||
-          evidence.runId !== run.run_id ||
+          viewer || evidence.runId !== run.run_id ||
           run.run_id !== conversation.latest_run_id ||
           !conversation.can_continue ||
           conversation.management.state !== 'active' ||
@@ -347,18 +383,20 @@ export function ConversationPanel({
 
   /** 将当前草稿按活动状态投递；运行中输入固定意图，成功确认后才清除对应正文。 */
   function sendMessage(): void {
-    if ((run?.active || runtime.pending) && conversation.management.state === 'active') {
-      if (references.items.length && !runtime.pending) return; // 保留用户已选资料，等普通续轮一起提交。
-      const original = send.text;
+    if (!canSubmit) return; // 键盘与按钮遵循同样的暂停、审批和长度限制。
+    if (runtimeInput) {
+      const original = runtime.pending?.prompt ?? send.text.trim();
       void runtime.send(original).then(
         /* 不清空等待期间新写入的另一份草稿。 */ (confirmed) => {
-          if (confirmed) send.setText((previous) => (previous === original ? '' : previous));
+          if (confirmed) send.setText(/* 重试原请求时不能删除新草稿。 */ (previous) =>
+            previous.trim() === original ? '' : previous);
         },
       );
     } else send.send();
   }
   const pendingVisible =
     send.pending &&
+    !send.pending.body.decision && !send.pending.body.action_decision &&
     !conversation.turns.some(
       /* 未收到POST确认但GET已发现相同后续要求时，避免重复显示同一用户正文。 */ (turn) =>
         turn.parent_run_id === send.pending?.parentId && turn.prompt === send.pending?.body.prompt,
@@ -388,11 +426,25 @@ export function ConversationPanel({
         />
       )}
       {run &&
-      (taskItems.length > 0 ||
+      (run.issue ||
+        taskItems.length > 0 ||
         planning?.plans.length ||
         run.result.subagents?.length ||
         run.result.team) ? (
         <div className="conversation-context-bar" aria-label="当前工作">
+          {run.issue && (
+            <button type="button" onClick={/* 直达最新候选的逐项证据和审阅决定。 */ () => onInspect(run.run_id, 'files')}>
+              <AuditOutlined />{run.issue.verification_mode === 'standard' ? '修复报告' : '工单验收'} <small>第 {run.issue.revision} 版</small>
+            </button>
+          )}
+          {!viewer && run.issue && run.project && send.canEditIssue && conversation.management.state === 'active' && (
+            <ReviseIssue key={run.run_id} value={send.issue ?? run.issue} projectId={run.project.project_id}
+              commands={issueCommands} disabled={Boolean(runtime.pending)}
+              onChange={/* 保留已有消息，空草稿补充可编辑的返修要求。 */ (draft) => {
+                send.reviseIssue(draft);
+                if (!send.text.trim()) send.setText('按修订后的工单继续修复，逐项核对验收条件。');
+              }} />
+          )}
           {taskItems.length > 0 && (
             <button
               type="button"
@@ -466,11 +518,13 @@ export function ConversationPanel({
                 </div>}
                 <TurnMessage
                   turn={turn}
+                  memoryEnabled={hasService(composition, 'memory.factory')}
                   run={run}
+                  sourceKind={conversation.source?.kind}
                   latestId={conversation.latest_run_id}
                   events={events}
                   onInspect={onInspect}
-                  readOnly={conversation.management.state !== 'active'}
+                  readOnly={viewer || conversation.management.state !== 'active'}
                   onRevealActivity={pauseFollowing}
                 />
               </article>
@@ -482,33 +536,53 @@ export function ConversationPanel({
               <div className="user-message-body">{send.pending!.body.prompt}</div>
             </div>
           )}
-          {run?.context?.memory?.proposals?.length ? (
-            <MemoryPanel runId={run.run_id} readOnly={conversation.management.state !== 'active'} />
+          {hasService(composition, 'memory.factory') && run?.context?.memory?.proposals?.length ? (
+            <MemoryPanel runId={run.run_id} readOnly={viewer || conversation.management.state !== 'active'} />
           ) : null}
-          {decisionLabel && (
-            <div className="conversation-decision-entry">
-              <span>等待你的决定</span>
-              <Button
-                size="small"
-                onClick={
-                  /* 只打开当前待处理内容，授权仍需单独确认。 */ (event) =>
-                    onShowDecision?.(event.currentTarget)
-                }
-              >
-                {decisionLabel}
-              </Button>
-            </div>
+          {decisionLabel && run && planning && (
+            <ConversationReview
+              key={pendingAction?.id ?? planning.pending?.id}
+              run={run}
+              planning={planning}
+              title={decisionLabel}
+              open={decisionVisible}
+              onExpand={onShowDecision}
+              onClose={onCloseDecision}
+              onClosed={onDecisionClosed}
+              disabled={viewer || !send.canDecide || conversation.management.state !== 'active'}
+              onAction={send.decideAction}
+              onDecision={send.decide}
+              feedback={
+                reviewFeedback &&
+                (send.error || send.confirming || send.queuedJob || send.sending) ? (
+                  <div className="decision-feedback" role="status">
+                    {send.error && <Alert type="error" showIcon title={send.error} />}
+                    {send.confirming ? (
+                      <Button onClick={send.send} disabled={!send.canSend}>重试确认</Button>
+                    ) : send.queuedJob ? (
+                      <Link to={'/jobs/' + send.queuedJob.id}>决定已接纳 · 查看排队详情</Link>
+                    ) : send.sending && '正在提交决定…'}
+                  </div>
+                ) : null
+              }
+            />
           )}
         </div>
       </div>
-      <div className="conversation-composer">
+      {viewer ? <p className="composer-notice">只读连接 · {worker.id}</p> : <div className="conversation-composer">
         {showJump && (
           <Button className="jump-latest" icon={<ArrowDownOutlined />} onClick={jumpToLatest}>
             回到最新
           </Button>
         )}
         <div className="composer-inner">
-          {send.queuedJob && (
+          {send.issue && !send.pending && (
+            <p className="composer-notice" role="status">
+              已附工单修订 · {send.issue.criteria.length} 条验收条件
+              <Button size="small" type="link" onClick={/* 只移除工单变更，保留用户文字。 */ () => send.reviseIssue(null)}>撤下</Button>
+            </p>
+          )}
+          {send.queuedJob && !reviewFeedback && (
             <p role="status">
               请求已接纳 · <Link to={'/jobs/' + send.queuedJob.id}>查看排队详情</Link>
             </p>
@@ -517,7 +591,7 @@ export function ConversationPanel({
           {runtime.pending && !runtime.sending && (
             <p role="status">运行中输入尚未确认，重试会核对原内容。</p>
           )}
-          {send.error && !decisionVisible && (
+          {send.error && !reviewFeedback && (
             <Alert
               type="error"
               showIcon
@@ -525,7 +599,8 @@ export function ConversationPanel({
               description={send.error}
             />
           )}
-          {send.confirming && !send.error && !decisionVisible && (
+          {separateRetry && <Button onClick={send.send} disabled={!send.canSend}>重试确认</Button>}
+          {send.confirming && !send.error && !reviewFeedback && (
             <p className="composer-notice" role="status">
               上一条发送尚未确认。点击“重试确认”核对原请求，草稿不会自动发送。
             </p>
@@ -606,15 +681,15 @@ export function ConversationPanel({
               </div>
             </div>
           )}
-          <form className="message-composer" ref={composerForm} onSubmit={submit}>
-            {run && executionMode && (
+          <form className="message-composer" data-compact={compact} ref={composerForm} onSubmit={submit}>
+            {run && executionMode && !compact && (
               <ExecutionContext
                 project={executionProject}
                 path={run.workspace}
                 mode={executionMode}
                 model={modelLabel(
                   run.config,
-                  undefined,
+                  run.result.response_model,
                   run.config.provider
                     ? run.config.custom_providers?.[run.config.provider]?.name
                     : undefined,
@@ -630,10 +705,13 @@ export function ConversationPanel({
             )}
             <Input.TextArea
               aria-label="输入消息"
-              placeholder={run?.active ? '补充要求，或安排接下来的工作…' : '描述接下来要做的事…'}
+              placeholder={reviewing ? '可先写下后续要求，处理上方请求后发送…'
+                : paused ? '可先写下后续要求，继续执行后发送…'
+                : run?.active ? delivery === 'steer' ? '补充当前任务的要求…' : '当前任务结束后要做什么？'
+                : '描述接下来要做的事…'}
               value={send.text}
               maxLength={maxFollowupLength}
-              autoSize={{ minRows: 2, maxRows: 6 }}
+              autoSize={{ minRows: compact ? 1 : 2, maxRows: compact ? 3 : 6 }}
               onChange={
                 /* 执行期间也能预写下一条，切换检查轮次不会清空。 */ (event) =>
                   send.setText(event.target.value)
@@ -652,7 +730,7 @@ export function ConversationPanel({
                 /* Enter发送，Shift+Enter换行；兼容输入法的isComposing与229键码。 */ (event) => {
                   if (
                     event.key === 'Enter' &&
-                    !event.shiftKey &&
+                    !event.shiftKey && (!compact || runtime.pending) &&
                     !composing.current &&
                     !event.nativeEvent.isComposing &&
                     event.keyCode !== 229
@@ -663,40 +741,49 @@ export function ConversationPanel({
                 }
               }
             />
-            {conversation.management.state === 'active' &&
-              (!run?.active || references.items.length > 0) && (
-                <ProjectReferences
-                  target={
-                    run?.active || !conversation.can_continue || decisionLabel
-                      ? undefined
-                      : referenceTarget
-                  }
-                  scope={references.scope}
-                  items={send.pending?.body.file_references ?? references.items}
-                  onChange={references.change}
-                  disabled={Boolean(send.pending)}
-                />
+            <div className="composer-toolbar" hidden={(compact || separateRetry) && !runtime.pending}>
+              {conversation.management.state === 'active' && !compact &&
+                (!run?.active || references.items.length > 0) && (
+                  <ProjectReferences
+                    target={run?.active || !conversation.can_continue || decisionLabel ? undefined : referenceTarget}
+                    scope={references.scope}
+                    items={send.pending?.body.file_references ?? references.items}
+                    onChange={references.change}
+                    disabled={Boolean(send.pending)}
+                  />
+                )}
+              {run?.active && references.items.length > 0 && (
+                <p className="composer-notice">当前运行结束后可发送已选文件。</p>
               )}
-            {run?.active && references.items.length > 0 && (
-              <p className="composer-notice">当前运行结束后可发送已选文件。</p>
-            )}
-            <div className="composer-toolbar">
               {!run?.active && (
                 <ModeSelect label="下一轮工作模式" value={send.mode} onChange={send.setMode} />
               )}
               <PermissionSelect
-                value={
-                  run?.active
-                    ? run.config.permission_mode
-                    : send.pending?.body.config?.permission_mode || send.permissionMode
-                }
+                value={run?.active
+                  ? run.config.permission_mode
+                  : send.pending?.body.config?.permission_mode || send.permissionMode}
                 onChange={send.setPermissionMode}
-                disabled={
-                  send.permissionBlocked ||
-                  Boolean(run?.active) ||
-                  run?.result.stop_reason === 'user_paused'
-                }
+                disabled={send.permissionBlocked || Boolean(run?.active) || paused}
               />
+              {run && !run.active && nextModels.length > 0 && (
+                <Select
+                  aria-label="下一轮模型"
+                  className="start-model-select"
+                  size="small"
+                  variant="borderless"
+                  popupMatchSelectWidth={false}
+                  virtual={false}
+                  showSearch={{ optionFilterProp: 'label' }}
+                  options={nextModels}
+                  value={modelChoiceValue(send.nextModel)}
+                  labelRender={/* 收起时显示模型 ID，列表中保留服务商名称。 */ () => send.nextModel?.requested_model}
+                  disabled={modelLocked}
+                  onChange={/* 显式选中的模型只影响随后发送的普通消息。 */ (value) => {
+                    const choice = nextModels.find((item) => item.value === value);
+                    if (choice) send.setNextModel(choice.selection);
+                  }}
+                />
+              )}
               {run && (
                 <Popover
                   trigger="click"
@@ -705,13 +792,24 @@ export function ConversationPanel({
                   content={
                     <div className="composer-settings">
                       {' '}
-                      <McpSelector
+                      {hasService(composition, 'agent.delegation') && nextModels.length > 0 && (['explore', 'review'] as const).map(/* 清除角色选择将跟随这一轮的主模型。 */ (role) => (
+                        <label key={role}>{role === 'explore' ? '探索模型' : '评审模型'}
+                          <Select
+                            aria-label={role === 'explore' ? '下一轮探索模型' : '下一轮评审模型'}
+                            allowClear virtual={false} showSearch={{ optionFilterProp: 'label' }}
+                            placeholder="继承本轮主模型" value={modelChoiceValue(send.nextRoles[role])}
+                            disabled={modelLocked} options={nextModels}
+                            onChange={/* 未选中任何模型时清除该角色的独立配置。 */ (value) => send.setRoleModel(role, nextModels.find((choice) => choice.value === value)?.selection)}
+                          />
+                        </label>
+                      ))}
+                      {!worker && hasService(composition, 'mcp.factory') && <McpSelector
                         options={mcpTools}
                         selected={send.mcpTools}
                         onChange={send.setMcpTools}
                         disabled={Boolean(send.pending)}
-                      />
-                      <SkillSelector
+                      />}
+                      {!worker && hasService(composition, 'skills.library') && <SkillSelector
                         label="下一轮技能"
                         options={skills}
                         selected={send.skills}
@@ -719,7 +817,8 @@ export function ConversationPanel({
                         automatic={send.skillAuto}
                         onAutomaticChange={send.setSkillAuto}
                         disabled={!run}
-                      />
+                      />}
+                      {hasService(composition, 'memory.factory') && <>
                       <Checkbox
                         checked={send.memory.use}
                         onChange={
@@ -738,6 +837,7 @@ export function ConversationPanel({
                       >
                         允许提出记忆候选
                       </Checkbox>
+                      </>}
                       {run?.verification_kind === 'project_tests' && (
                         <Checkbox
                           checked={send.autoRepair}
@@ -770,20 +870,11 @@ export function ConversationPanel({
                 </Popover>
               )}
               <div className="composer-send-area">
-                {run?.active && (
-                  <Select
-                    className="composer-delivery"
-                    aria-label="运行中消息生效时机"
-                    value={runtime.delivery}
+                {runtimeInput && (
+                  <DeliverySwitch
+                    value={delivery}
                     onChange={runtime.setDelivery}
                     disabled={Boolean(runtime.pending)}
-                    variant="borderless"
-                    size="small"
-                    popupMatchSelectWidth={180}
-                    options={[
-                      { value: 'steer', label: '补充当前任务' },
-                      { value: 'next', label: '排到下一轮' },
-                    ]}
                   />
                 )}
                 <Button
@@ -791,17 +882,7 @@ export function ConversationPanel({
                   htmlType="submit"
                   className="send-message"
                   aria-label={runtime.pending || send.confirming ? '重试确认' : '发送消息'}
-                  disabled={
-                    run?.active || runtime.pending
-                      ? conversation.management.state !== 'active' ||
-                        runtime.sending ||
-                        (!runtime.pending &&
-                          (references.items.length > 0 ||
-                            !send.text.trim() ||
-                            send.text.length > 16000 ||
-                            runtime.query.data?.state?.status !== 'running'))
-                      : !send.canSend
-                  }
+                  disabled={!canSubmit}
                   loading={runtime.sending || send.sending}
                   icon={
                     runtime.pending || send.confirming ? <ReloadOutlined /> : <ArrowUpOutlined />
@@ -810,62 +891,16 @@ export function ConversationPanel({
                   {runtime.pending || send.confirming
                     ? '重试确认'
                     : run?.active
-                      ? runtime.delivery === 'next'
+                      ? delivery === 'next'
                         ? '排队'
-                        : '补充'
+                        : '插入'
                       : '发送'}
                 </Button>
               </div>
             </div>
           </form>
         </div>
-      </div>
-      <Drawer
-        title={decisionLabel || '待处理决定'}
-        className="decision-drawer"
-        open={decisionVisible}
-        focusable={{ focusTriggerAfterClose: false }}
-        onClose={onCloseDecision}
-        afterOpenChange={
-          /* 遮罩退出后将键盘交还给原入口。 */ (visible) => {
-            if (!visible) onDecisionClosed?.();
-          }
-        }
-        styles={{ wrapper: { width: 'min(100vw, 760px)' }, body: { padding: 0 } }}
-      >
-        {(send.error || send.confirming || send.queuedJob) && (
-          <div className="decision-feedback">
-            {send.error && <Alert type="error" showIcon title={send.error} />}
-            {send.confirming && (
-              <Button onClick={send.send} disabled={!send.canSend}>
-                重试确认
-              </Button>
-            )}
-            {send.queuedJob && (
-              <Link to={'/jobs/' + send.queuedJob.id}>决定已接纳 · 查看排队详情</Link>
-            )}
-          </div>
-        )}
-        <div className="decision-document">
-          {run &&
-            (pendingAction ? (
-              <PermissionPanel
-                run={run}
-                disabled={!send.canDecide || conversation.management.state !== 'active'}
-                onDecision={send.decideAction}
-              />
-            ) : (
-              planning?.pending && (
-                <PlanningPanel
-                  runId={run.run_id}
-                  state={planning}
-                  disabled={!send.canDecide}
-                  onDecision={send.decide}
-                />
-              )
-            ))}
-        </div>
-      </Drawer>
+      </div>}
     </section>
   );
 }

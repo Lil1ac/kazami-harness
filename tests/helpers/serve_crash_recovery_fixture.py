@@ -37,7 +37,7 @@ def append(root: Path, name: str, data: dict) -> None:
 
 
 def prepare(root: Path) -> tuple[Path, list[str]]:
-    """准备 root 的 Git 基线与独立验收命令。重启沿用已有项目与进程日志。"""
+    """准备 root 的 Git 基线与独立验收命令。普通工单夹具留空登记，仅从源码发现测试。重启沿用已有项目。"""
     project = root / "project"
     project.mkdir(parents=True, exist_ok=True)
     if not (project / ".git").exists():
@@ -45,6 +45,13 @@ def prepare(root: Path) -> tuple[Path, list[str]]:
         git(project, "init", "-q")
         git(project, "config", "core.autocrlf", "false")
         git(project, "add", "app.txt")
+        if (root / "issue-mode").is_file():
+            (project / "test_status.py").write_text(
+                "from pathlib import Path\nimport unittest\nclass Status(unittest.TestCase):\n"
+                "    def test_status(self):\n        self.assertEqual(Path('app.txt').read_bytes(), " + repr(AFTER) + ")\n",
+                encoding="utf-8",
+            )
+            git(project, "add", "test_status.py")
         git(project, "-c", "user.name=HarnessTest", "-c", "user.email=test@localhost", "commit", "-qm", "baseline")
     check = root / "verify.py"
     check.write_text(
@@ -62,7 +69,7 @@ def prepare(root: Path) -> tuple[Path, list[str]]:
         encoding="utf-8")
     if not (root / "arm.txt").exists():
         (root / "arm.txt").write_text("", encoding="utf-8")
-    argv = [sys.executable, str(check)]
+    argv = [] if (root / "issue-mode").is_file() else [sys.executable, str(check)]
     return project, argv
 
 
@@ -180,8 +187,11 @@ def main() -> None:
                     projects=[ProjectPreset(id="crash", label="崩溃恢复验收", path=project,
                                             python_executable=sys.executable, test_argv=argv)])
     limits = RunLimits(max_model_turns=1) if (root / "budget-one").exists() else RunLimits()
+    policy = PermissionPolicy(verification="allow")
+    if (root / "issue-mode").is_file():
+        policy.command = "allow"  # 本用例测试模型中断，发现测试和执行回归不等待用户审批。
     config = configured_run(local=True, tools=["read_file", "edit_file", "write_file"], limits=limits,
-                            permission_policy=PermissionPolicy(verification="allow"))
+                            permission_policy=policy)
     (root / "backend.pid").write_text(str(os.getpid()), encoding="ascii")
     uvicorn.run(create_app(web, config, root / "runs", model_client=CrashModel(root)),
                 host="127.0.0.1", port=args.port, loop="asyncio", timeout_graceful_shutdown=2)

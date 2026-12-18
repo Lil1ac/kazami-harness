@@ -200,6 +200,7 @@ def test_rejected_summary_usage_reaches_child_and_parent_ledger(tmp_path):
     assert child.usage.total_tokens == parent.usage.total_tokens == 8
     assert child.usage_complete and parent.usage_complete
     assert events[-1][0] == "model_response" and events[-1][1]["purpose"] == "summary"
+    assert events[0][1]["remaining_tools"] is None and not events[0][1]["guidance_applied"]
 
 
 @pytest.mark.parametrize("kind", ["run", "model"])
@@ -350,3 +351,88 @@ def test_internal_tool_fault_pairs_batch_without_echoing_exception(tmp_path: Pat
     errors = [event.payload["result"]["error"]["code"] for event in history.events if event.type == "tool_result"]
     assert errors == ["tool_internal_error", "skipped_error"]
     assert SECRET not in (outcome.run_dir / "events.jsonl").read_text(encoding="utf-8")
+
+
+def strategy_manifest(root, strategy, *, frozen=None, limit=8):
+    """在 root 构造隔离工单，绑定 strategy、可选的旧摘要 frozen 和工具数 limit，返回真实运行清单。"""
+    from agent_harness.guidance import Strategy, digest
+    from agent_harness.schemas import GuidanceStamp, IssueSnapshot
+    from tests.helpers.permissions import trusted_config
+
+    workspace = root / "project"
+    workspace.mkdir()
+    cfg = trusted_config(limits=RunLimits(max_tool_calls=limit), tools=["read_file", "write_file", "search_files"])
+    issue = IssueSnapshot(id=uuid4(), revision=1, description="显示异常", actual="转义", expected="中文",
+                          criteria=[{"id": "a", "text": "直接显示中文"}], commands={}, timeout_seconds=5.0,
+                          environment_digest="test")
+    policy = Strategy.model_validate(strategy)
+    task = TaskSpec(prompt="修正显示", workspace=workspace, issue=issue,
+                    guidance=GuidanceStamp(strategy=policy, digest=frozen or digest(policy)))
+    return RunManifest(run_id=uuid4(), task=task, config=cfg)
+
+
+@pytest.mark.parametrize(("event", "limit", "expected"), [
+    ("after_write", 6, True), ("after_write", 8, False), ("lookup_failed", 6, True),
+])
+def test_strategy_observes_previous_receipts(tmp_path, event, limit, expected):
+    """在 tmp_path 改变触发事件 event 和上限 limit，按 expected 断言只有一条真实执行请求携带提示。"""
+    policy = dict(trigger=dict(event=event, remaining_tools=5), steps=[dict(action="hint", text="先确认改动范围")])
+    value = strategy_manifest(tmp_path, policy, limit=limit)
+    first = call("read") if event == "lookup_failed" else call(
+        "write", "write_file", json.dumps({"path": "app.log", "content": "ok"}),
+    )
+    outcome, requests, history = run_script(value, tmp_path / "records", [
+        response(first), response(call("read-again")), response(content="核对完成。"),
+    ])
+    assert outcome.result.execution_status == "completed" and len(requests) == 3
+    assert ["先确认改动范围" in str(req) for req in requests] == [False, expected, False]
+    starts = [e.payload for e in history.events if e.type == "model_request_started"]
+    assert [item["guidance_applied"] for item in starts] == [False, expected, False]
+    assert [item["remaining_tools"] for item in starts] == [limit, limit - 1, limit - 2]
+
+
+def test_strategy_steps_enforce_one_readonly_turn(tmp_path):
+    """在 tmp_path 让模型无视只读范围，核对整批无副作用、下一轮权限恢复及摘要仅在指定轮出现。"""
+    value = strategy_manifest(tmp_path, dict(
+        trigger=dict(event="after_write"),
+        steps=[dict(action="review_changes", text="核对写入清单"), dict(action="read_only", text="仅读取相关行")],
+    ))
+
+    def write(name):
+        """构造写入 name 文件的请求，便于逐项核对实际副作用。"""
+        return call(name, "write_file", json.dumps(dict(path=name, content="ok")))
+
+    outcome, requests, history = run_script(value, tmp_path / "records", [
+        response(write("app.log")), response(call("read")), response(call("blocked"), write("denied.txt")),
+        response(write("allowed.txt")), response(content="完成"),
+    ])
+    assert outcome.result.execution_status == "completed"
+    assert (value.task.workspace / "allowed.txt").is_file() and not (value.task.workspace / "denied.txt").exists()
+    assert [e.payload["call_id"] for e in history.events if e.type == "tool_started"] == ["app.log", "read", "allowed.txt"]
+    assert "最近写入路径" in str(requests[1]) and "app.log" in str(requests[1]["messages"][-1])
+    assert "写入清单" not in str(requests[2]) and "仅读取相关行" not in str(requests[3])
+    assert ["write_file" in str(req["tools"]) for req in requests] == [True, True, False, True, True]
+    assert [e.payload["step"] for e in history.events if e.type == "issue_guidance"] == [1, 2]
+
+
+@pytest.mark.parametrize("cause", ["over_budget", "version_changed", "tool_unavailable"])
+def test_strategy_does_not_break_original_request(tmp_path, cause):
+    """在 tmp_path 模拟 cause 引起的步骤跳过，主任务原样发出且不多耗请求。"""
+    text = "测试建议" * 90
+    action = "search_only" if cause == "tool_unavailable" else "hint"
+    policy = dict(trigger=dict(event="start"), steps=[dict(action=action, text=text)])
+    value = strategy_manifest(tmp_path, policy, frozen="a" * 64 if cause == "version_changed" else None)
+    if cause == "over_budget":
+        # 先测量未干预请求，再把上限设在两者之间，避免假定工具定义和系统提示的长度。
+        neutral = value.model_copy(deep=True, update={"run_id": uuid4()})
+        neutral.task.guidance = None
+        _, _, events = run_script(neutral, tmp_path / "base", [response(content="已核对。")])
+        size = next(e.payload["input_bytes"] for e in events.events if e.type == "context_checked")
+        value.config.context.max_input_bytes = size + 100
+    if cause == "tool_unavailable":
+        value.config.tools = ["read_file"]
+    result, requests, history = run_script(value, tmp_path / "records", [response(content="已核对。")])
+    assert result.result.execution_status == "completed"
+    assert len(requests) == 1 and text not in str(requests[0])
+    assert [e.payload["status"] for e in history.events if e.type == "issue_guidance"] == [cause]
+    assert not any(e.payload["guidance_applied"] for e in history.events if e.type == "model_request_started")

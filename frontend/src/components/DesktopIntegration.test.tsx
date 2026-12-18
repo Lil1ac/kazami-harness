@@ -87,6 +87,20 @@ it('桌面附件点击交给宿主保存，外链交给默认浏览器，内部�
   expect(desktopAction).toHaveBeenCalledTimes(2);
 });
 
+it('节点桌面连接使用本机附件通道，不需要向浏览器公开节点凭据', /* 仅模拟原生桥的存在。 */ async () => {
+  window.agentHarnessDesktop = { quit: vi.fn(), onServiceError: /* 订阅及释放只在单测内。 */ () => vi.fn() };
+  const cache = setup(false);
+  await act(/* 连接完成后浏览器收到的只有公开身份。 */ async () => {
+    cache.setQueryData(['options'], { ...options, node: { id: 'lab', role: 'viewer' } });
+  });
+  await waitFor(/* 等待缓存通知触发监听注册。 */ () => {
+    const event = new MouseEvent('click', { bubbles: true, cancelable: true });
+    screen.getByText('下载结果').dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+  });
+  expect(desktopAction).toHaveBeenCalledTimes(1);
+});
+
 it('网页模式不触发原生接口', () => {
   setup(false);
   const event = new MouseEvent('click', { bubbles: true, cancelable: true });
@@ -106,6 +120,23 @@ it('项目记忆导出复用原生下载入口', async () => {
       ),
   );
   expect(desktopAction).toHaveBeenCalledTimes(1);
+});
+
+it('桌面仅接管同源、固定报告编号且不带参数的行为对照附件', /* 真实点击经捕获监听进入受控保存。 */ async () => {
+  setup(true);
+  const path = '/api/evaluations/00000000-0000-4000-8000-000000000001/behavior-pairs.json';
+  const anchor = screen.getByText('下载结果') as HTMLAnchorElement;
+  // 阻止 jsdom 实际导航，保留更早执行的原生捕获监听。
+  anchor.addEventListener('click', /* 拦下非白名单路径的浏览器默认动作。 */ event => event.preventDefault());
+  for (const other of [path + '?preview=1', path + '?q=1', path + '#frag', path.replace('4000', 'oops')]) {
+    anchor.href = other;
+    fireEvent.click(anchor);
+  }
+  expect(desktopAction).not.toHaveBeenCalled();
+  anchor.href = path;
+  fireEvent.click(anchor);
+  expect(desktopAction).toHaveBeenCalledExactlyOnceWith('download', path);
+  expect(await screen.findByText('已保存到 D:/Downloads/result.txt')).toBeVisible();
 });
 
 it('桌面通知点击标记已读并进入合并后的最新作业，不重新启动任务', async () => {
@@ -142,4 +173,40 @@ it('桌面通知点击标记已读并进入合并后的最新作业，不重新�
       expect(screen.getByTestId('desktop-location')).toHaveTextContent('/jobs/latest-job'),
   );
   expect(readAutomationNotification).toHaveBeenCalledWith('notification');
+});
+
+it.each(['md', 'json', 'csv'])('桌面仅下载固定路径的自进化对照报告 %s', /* 不允许注入文件名或外站。 */ async (format) => {
+  setup(true);
+  const root = '/api/lab/evolutions/study/download/';
+  const path = root + format;
+  const link = screen.getByText('下载结果') as HTMLAnchorElement;
+  link.addEventListener('click', /* 不让测试环境真正发起页面导航。 */ (event) => event.preventDefault());
+  for (const other of [path + '?file=x', path + '#x', path + '/extra', root + 'exe']) {
+    link.href = other;
+    fireEvent.click(link);
+  }
+  expect(desktopAction).not.toHaveBeenCalled();
+  link.href = path;
+  fireEvent.click(link);
+  expect(desktopAction).toHaveBeenCalledExactlyOnceWith('download', path);
+  expect(await screen.findByText('已保存到 D:/Downloads/result.txt')).toBeVisible();
+  link.href = 'https://example.org' + path;
+  fireEvent.click(link);
+  expect(desktopAction).toHaveBeenLastCalledWith('external', link.href);
+});
+
+it('桌面只允许按报告编号下载 PR 评测记录', /* 使用宿主的保存逻辑，不能把任意路径带进报告。 */ async () => {
+  setup(true);
+  const url = '/api/lab/review-reports/00000000-0000-4000-8000-000000000001';
+  const link = screen.getByText('下载结果') as HTMLAnchorElement;
+  link.addEventListener('click', /* 其余页面模拟普通网页自行处理。 */ (event) => event.preventDefault());
+  for (const other of [url + '?file=x', url + '#x', url + '/extra', url.replace('4000', 'oops')]) {
+    link.href = other;
+    fireEvent.click(link);
+  }
+  expect(desktopAction).not.toHaveBeenCalled();
+  link.href = url;
+  fireEvent.click(link);
+  expect(desktopAction).toHaveBeenCalledExactlyOnceWith('download', url);
+  expect(await screen.findByText('已保存到 D:/Downloads/result.txt')).toBeVisible();
 });

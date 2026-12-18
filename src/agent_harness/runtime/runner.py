@@ -7,17 +7,19 @@ import traceback
 import time
 from dataclasses import dataclass, field
 from contextvars import ContextVar
+from contextlib import AbstractAsyncContextManager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import httpx
 
 from agent_harness.execution.python import PythonExecutionError, prepare_python_execution, validate_python_execution
 from agent_harness.config import ConfigurationError
+from agent_harness.guidance import Observations
 from agent_harness.model_selection import valid_model_key
 from agent_harness.schemas import ArtifactRef, RunConfig, RunManifest, RunResult, VerificationResult
 from agent_harness.providers.base import ModelClient, ModelDelta, ModelError
-from agent_harness.providers.chat import ChatCompletionsClient
-from agent_harness.providers.factory import create_model_client
+from agent_harness.providers.factory import ModelFactory
 from agent_harness.runtime.model_gateway import ModelRequestGuard
 from agent_harness.storage.runs import RunStore, StorageError
 from agent_harness.tools.registry import ToolExecutor
@@ -28,6 +30,9 @@ from agent_harness.work.planning import PlanningController
 from agent_harness.work.tasks import WorkStore, TaskController, ExecutionLease, TaskError
 from agent_harness.hooks.controller import HookPending
 from agent_harness.runtime.verifier import Verifier
+
+if TYPE_CHECKING:
+    from agent_harness.runtime.factory import AgentFactoryService
 
 
 # 请求归属随asyncio任务隔离；共享HTTP客户端的回调不能依赖全局活动子项。
@@ -74,13 +79,17 @@ class RunContext:
     delegation_used: bool = False  # 曾尝试委派后启用父级末轮交接；失败接纳也须为父保留总结机会。
     request_turn: int = 0  # 当前自身请求启动时的轮号；父总计数可能被并行子项推进，不能拿响应时总数配对。
     request_attempted: bool = False  # 仅本段当前请求是否进入 HTTP 尝试，子项的并行计数不会改变它。
+    observations: Observations = field(default_factory=Observations)  # 本段已提交的工具事实和工单策略步骤进度。
+    guidance_turn: int | None = None  # 准备好建议的目标轮次；实际发单事件单独确认是否使用。
     runtime_control: object | None = None  # 当前执行段安全边界及用户输入；子段读取根收件箱。
     command_controller: object | None = None  # 当前段命令句柄，未绑定工具执行器时为 None。
     command_workspaces: dict[str, str] = field(default_factory=dict)  # 根段共享的实际目录占用，活动命令期间禁止其他写入。
     command_controllers: dict[str, object] = field(default_factory=dict)  # 根段聚合父子命令控制器，用于观察及统一停止。
     hooks: object | None = None  # 当前 Agent 的生命周期扩展调度器；无工具执行器时为空。
     mcp_credential_provider: object | None = None  # 异步桌面秘密读取器；仅内存使用，不写入清单或事件。
-    role_client: Callable[[RunConfig], ChatCompletionsClient] | None = None  # 独立角色客户端入口，仅根运行持有。
+    role_client: Callable[[RunConfig], AbstractAsyncContextManager[ModelClient]] | None = None  # 独立角色客户端入口，仅根运行持有。
+    agent_factory: "AgentFactoryService | None" = None  # 根与子段共享的冻结装配工厂；单独构造计量上下文时可为空。
+    local_progress_enabled: bool = True  # 仅控制普通可编辑任务的进度提醒与收尾，评测宿主显式关闭，仓库交付独立核验。
 
     @property
     def runs_root(self) -> Path:
@@ -138,6 +147,10 @@ class RunContext:
             "tool_result": "tool_result",
             "execution_completed": "execution_completed",
             "verification_started": "verification",
+            "issue_baseline_started": "verification",
+            "issue_baseline_result": "verification_result",
+            "issue_build_started": "verification",
+            "issue_build_result": "verification_result",
             "verification_result": "verification_result",
             "repair_started": "repair",
             "artifact_collection_started": "artifact_collection",
@@ -208,7 +221,10 @@ def validate_execution(manifest: RunManifest, api_key: str) -> None:
 
 
 def validate_auto_repair(manifest: RunManifest) -> None:
-    """核对manifest的修复开关与公开测试来源；不执行操作，无公开项目测试时抛配置错误。"""
+    """核对 manifest 的修复开关与公开测试来源；未发现入口的普通工单不返修，隐藏检查禁止反馈。"""
+    if (manifest.task.issue_workflow and manifest.task.issue_workflow.source == "none"
+            and manifest.task.verifier is None and manifest.task.issue and manifest.task.issue.verification_mode == "standard"):
+        return
     if manifest.config.auto_repair and (manifest.task.verifier is None or manifest.task.verifier.kind != "project_tests"):
         raise ConfigurationError("自动修复需要已配置的公开项目测试；独立验收及隐藏检查不能反馈给模型。")
 
@@ -279,6 +295,7 @@ async def _run_task(
     runs_root: Path,
     api_key: str,
     *,
+    plan,
     transport: httpx.AsyncBaseTransport | None = None,
     model_client: ModelClient | None = None,
     executor: ToolExecutor | None = None,
@@ -289,6 +306,7 @@ async def _run_task(
     mcp_credential_provider=None,
     model_credential_provider: Callable[[RunConfig], str] | None = None,
     model_request_guard: ModelRequestGuard | None = None,
+    local_progress_enabled: bool = True,
 ) -> RunOutcome:
     """执行模型任务及可选独立验收，返回已保存的结果、目录和事件数。
 
@@ -301,7 +319,8 @@ async def _run_task(
     project_manager仅供Git隔离运行，非隔离时不使用；结束快照与项目审阅复用。
     mcp_credential_provider=None 时外部认证仅用环境引用；非空为异步桌面私有读取器，不进入快照。
     model_credential_provider 为独立角色的宿主密钥解析器；None 时读取供应商对应环境变量。
-    model_request_guard 为评测请求与回执的批次门禁；None 时只使用本轮预算。
+    model_request_guard 为评测请求与回执的批次门禁；None 时只使用本轮预算。plan 已在占用执行租约前编译。
+    local_progress_enabled 默认允许普通工作区进度策略。评测宿主传 False，避免额外提醒和交接改变冻结实验的控制变量。
     总秒级预算覆盖模型、工具与验收；之后固定交付证据再保存唯一终态，采集异常独立提示。
     函数会调用外部服务、执行工具并写文件；StorageError 立即传播，不伪造落盘成功。
     """
@@ -318,7 +337,7 @@ async def _run_task(
     task = manifest.task.model_copy(update={"python_execution": execution})
     from agent_harness.memory.service import MemoryError, MemoryStore
     memory_scope = None  # 单轮固定源目录身份，索引不能根据日后同名目录重新授权。
-    if manifest.config.memory.capture:
+    if plan.has_service("memory.factory") and manifest.config.memory.capture:
         source = manifest.origin.registered_path if manifest.origin else task.workspace
         try:
             memory_scope = MemoryStore(runs_root).scope(None, source)
@@ -331,7 +350,8 @@ async def _run_task(
         state.phase, state.reason = "planning", "宿主要求先批准计划"
         manifest = manifest.model_copy(update={"planning": state})
     try:
-        tool_executor = executor or ToolExecutor(manifest.task.workspace, runs_root, manifest.config, python_execution=execution)
+        agent_factory: AgentFactoryService = plan.get("agent.factory")(plan)
+        tool_executor = agent_factory.executor(manifest, runs_root, supplied=executor)
     except (OSError, RuntimeError, ValueError):
         raise StorageError("运行记录目录无法解析，请检查目录和符号链接。") from None
     if hasattr(tool_executor, "bind_python_execution"):
@@ -363,50 +383,54 @@ async def _run_task(
     resume = manifest.permission_resume
     budget = manifest.resumed_budget
     deadline = started_at + max(0, manifest.config.limits.run_timeout_seconds - (budget.spent_seconds if budget else 0))
-    context = RunContext(manifest, store, result, deadline, started_at=started_at, model_request_guard=model_request_guard)
+    context = RunContext(manifest, store, result, deadline, started_at=started_at, model_request_guard=model_request_guard,
+                         agent_factory=agent_factory, local_progress_enabled=local_progress_enabled)
     bind_self_test_events = getattr(tool_executor, "bind_public_self_test_events", None)
     if bind_self_test_events is not None:
-        bind_self_test_events(context.emit)
+        bind_self_test_events(context.emit, deadline=context.deadline)
     context.mcp_credential_provider = mcp_credential_provider  # 只驻留内存；子执行通过根预算上下文读取。
     from agent_harness.runtime.control import RuntimeControl
     context.runtime_control = RuntimeControl(context)
     planning = PlanningController(manifest.planning, root, context.emit)
     from agent_harness.permissions.controller import PermissionController
-    permissions = PermissionController(context, planning)
+    permissions = PermissionController(context, planning, plan=plan)
     result.permissions = permissions.state.model_copy(deep=True)
     context.emit("permissions_prepared", {"state": result.permissions.model_dump(mode="json")})
     result.repair_attempts = budget.repair_attempts if budget is not None else 0
     context.delegation_used = bool(budget and budget.delegation_used)
     tool_executor.permissions = permissions
     tool_executor.project_manager = project_manager or ProjectManager(runs_root, runs_root / ".worktrees")
-    tasks = TaskController(WorkStore(runs_root), manifest, planning)
-    result.tasks = tasks.snapshot()
-    context.emit("tasks_snapshot", {"state": result.tasks})
+    tasks = None
+    if "task_list" in plan.contributions("tools") or plan.has_service("agent.delegation"):
+        tasks = TaskController(WorkStore(runs_root), manifest, planning)
+        result.tasks = tasks.snapshot()
+        context.emit("tasks_snapshot", {"state": result.tasks})
     if hasattr(tool_executor, "bind_planning"):
         tool_executor.bind_planning(planning)
         tool_executor.tasks = tasks
-    verifier = Verifier(manifest.config.limits, store.run_dir) if manifest.task.verifier is not None else None
-    from agent_harness.runtime.agent import run_agent
+    verifier = Verifier(manifest.config.limits, store.run_dir) if manifest.task.verifier or manifest.task.issue_build else None
     from agent_harness.runtime.completion import apply_verification
+    from agent_harness.runtime.environment import owned_scope
+    model_factory: ModelFactory = plan.get("model.factory")
 
-    def role_client(config: RunConfig) -> ChatCompletionsClient:
+    def role_client(config: RunConfig) -> AbstractAsyncContextManager[ModelClient]:
         """返回 config 对应的独立角色客户端，缺少有效密钥时抛可记录的模型错误。"""
         key = model_credential_provider(config) if model_credential_provider is not None else os.environ.get(config.api_key_env, "") if config.api_key_env else ""
         if config.requires_model_key and not valid_model_key(key):
             raise ModelError("model_credentials_invalid", "请为委派角色配置有效 API 密钥。")
-        return create_model_client(config, key, on_attempt=context.http_attempt, on_delta=context.model_delta, transport=transport)
+        return model_factory(config, key, on_attempt=context.http_attempt, on_delta=context.model_delta, transport=transport)
 
     context.role_client = role_client
     try:
         if on_context is not None:
             on_context(context)
-        async with asyncio.timeout_at(deadline) as timeout_scope:
+        async with asyncio.timeout_at(deadline) as timeout_scope, owned_scope(plan, "run", context):
             context.timeout_scope = timeout_scope
             if model_client is not None:
-                await run_agent(context, model_client, tool_executor, verifier=verifier)
+                await agent_factory.run(context, model_client, tool_executor, verifier=verifier)
             else:
-                async with create_model_client(manifest.config, api_key, on_attempt=context.http_attempt, on_delta=context.model_delta, transport=transport) as client:
-                    await run_agent(context, client, tool_executor, verifier=verifier)
+                async with model_factory(manifest.config, api_key, on_attempt=context.http_attempt, on_delta=context.model_delta, transport=transport) as client:
+                    await agent_factory.run(context, client, tool_executor, verifier=verifier)
     except TimeoutError:
         if result.execution_status == "completed" and verifier is not None:
             apply_verification(context, _interrupted_verification(verifier, "run_timeout", timed_out=True))
@@ -465,8 +489,9 @@ async def _run_task(
     if resume is not None and resume.decision == "approve":
         # 若必需上下文或预算校验在认领前停止，旧许可也不能继续显示为等待执行。
         permissions.store.invalidate(resume.action_id, result.stop_reason or "resume_stopped")
-    tasks.service.release("前轮已结束，请核对现场后接续。" if result.execution_status != "completed" else "前轮尚未完成此项，请接续。")
-    result.tasks = tasks.snapshot()
+    if tasks is not None:
+        tasks.service.release("前轮已结束，请核对现场后接续。" if result.execution_status != "completed" else "前轮尚未完成此项，请接续。")
+        result.tasks = tasks.snapshot()
     if getattr(tool_executor, "team", None) is not None:
         result.team = tool_executor.team.snapshot()
     result.planning = planning.state.model_copy(deep=True)
@@ -504,7 +529,11 @@ async def run_task(manifest: RunManifest, runs_root: Path, api_key: str, *, exec
 
     runs_root 为同宿主记录目录，api_key 仅传模型；options 接收 _run_task 的可选依赖、
     取消来源与回调，None 行为沿用该函数。锁冲突在文件快照前抛 TaskError，不执行项目动作。
+    宿主可在 options 中传 local_progress_enabled=False 关闭普通任务提醒，不改变独立的仓库修复流程。
     """
+    from agent_harness.composition import freeze_manifest, resolve
+    plan = resolve(manifest.config)
+    manifest = freeze_manifest(manifest, plan)
     validate_execution(manifest, api_key)
     validate_auto_repair(manifest)  # 无效配置在创建执行锁文件前拒绝。
     coordinator = None  # CLI 自行协调资源；Web/桌面已在项目准备前认领，直接复用宿主锁。
@@ -520,7 +549,7 @@ async def run_task(manifest: RunManifest, runs_root: Path, api_key: str, *, exec
         raise StorageError("宿主传入的执行锁不属于当前记录目录。")
     outcome = None  # 未取得可信终态时保留资源为待核对，不把异常当作无副作用。
     try:
-        outcome = await _run_task(manifest, runs_root, api_key, **options)
+        outcome = await _run_task(manifest, runs_root, api_key, plan=plan, **options)
         return outcome
     finally:
         if coordinator is not None:

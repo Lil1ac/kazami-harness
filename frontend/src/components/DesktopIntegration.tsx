@@ -2,7 +2,13 @@ import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { message } from 'antd';
 import { useNavigate } from 'react-router';
-import { desktopAction, errorMessage, getOptions, readAutomationNotification } from '../api';
+import {
+  request,
+  desktopAction,
+  errorMessage,
+  getOptions,
+  readAutomationNotification,
+} from '../api';
 
 /** 桌面窗口统一承接附件与外链点击；网页模式沿用浏览器行为，不创建第二套页面。 */
 export function DesktopIntegration() {
@@ -12,11 +18,19 @@ export function DesktopIntegration() {
     queryFn: /* 与主工作台共享能力查询，页面加载不会执行原生操作。 */ ({ signal }) =>
       getOptions(signal),
   });
-  const enabled = Boolean(options.data?.desktop); // 只由受信宿主返回的能力启用原生操作。
+  // 本地桌面直连和带原生预加载的托管网关均由主进程保存附件，普通网页沿用浏览器下载。
+  const enabled = Boolean(options.data?.desktop || (options.data?.node && window.agentHarnessDesktop));
   const [feedback, contextHolder] = message.useMessage();
   useEffect(
     /* 桌面点击进入原待处理项，标记通知已读；Web不安装原生监听。 */ () => {
       return window.agentHarnessDesktop?.onAutomationNotification?.((value) => {
+        if (value.issueId) {
+          void request('/api/forge/notifications/' + value.id, { method: 'POST' }).catch(
+            /* 页面仍可定位工单，已读回执失败时允许手工重试。 */ () => undefined,
+          );
+          navigate('/issues/' + value.issueId + '#forge-delivery');
+          return;
+        }
         void readAutomationNotification(value.id).then(
           /* 重复故障可能已合并到较新作业；标记已读与定位使用同一份宿主快照。 */ (item) =>
             navigate(item.job_id ? '/jobs/' + item.job_id : '/automations'),
@@ -51,7 +65,14 @@ export function DesktopIntegration() {
           /^\/api\/integrations\/[0-9a-f-]{36}\/checks\/[0-9a-f-]{36}\/artifacts$/i.test(
             target.pathname,
           ) ||
-          /^\/api\/evaluations\/[0-9a-f-]{36}\/((patches|trajectories)\/[0-9a-f-]{36}|grades\/[0-9a-f-]{36}\/(score|log))$/i.test(target.pathname) ||
+          /^\/api\/evaluations\/[0-9a-f-]{36}\/((patches|trajectories)\/[0-9a-f-]{36}|grades\/[0-9a-f-]{36}\/(score|log))$/i.test(
+            target.pathname,
+          ) ||
+          // 评测附件只允许固定报告或研究格式，不能向宿主传递额外选项或任意文件路径。
+          (!target.search && !target.hash &&
+            (/^\/api\/lab\/evolutions\/study\/download\/(md|json|csv)$/.test(target.pathname) ||
+             /^\/api\/evaluations\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/behavior-pairs\.json$/.test(target.pathname) ||
+             /^\/api\/lab\/review-reports\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(target.pathname))) ||
           /^\/api\/projects\/[a-zA-Z0-9_-]{1,64}\/memories\/export$/.test(target.pathname)) &&
         !target.searchParams.has('preview');
       const external =

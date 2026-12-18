@@ -42,16 +42,18 @@ export function ReviewPatch({ content, label }: { content: string; label: string
 export function ReviewHeading({
   title,
   status,
+  icon,
   children,
 }: {
   title: string; // 本次要确认的具体动作。
   status: string; // 授权状态，不代表操作成功。
+  icon?: ReactNode; // 区分提问、计划和具体动作，默认使用权限图标。
   children?: ReactNode; // 可选版本或来源信息，不包含操作按钮。
 }) {
   return (
     <header className="review-heading">
       <div className="review-heading-title">
-        <SafetyCertificateOutlined aria-hidden />
+        {icon ?? <SafetyCertificateOutlined aria-hidden />}
         <strong>{title}</strong>
         {children}
       </div>
@@ -136,7 +138,10 @@ export function ReviewDiff({
     <div className="review-diff" aria-label={label} tabIndex={0}>
       <div className="review-diff-legend">
         <span>修改前 / 修改后</span>
-        <span>− 删除　+ 新增</span>
+        <span className="review-line-totals">
+          <span>−{oldLines.length - prefix - suffix} 删除</span>
+          <span>+{newLines.length - prefix - suffix} 新增</span>
+        </span>
       </div>
       {rows.map(
         /* 编号按快照位置固定，仅展示文本，不解释代码。 */ (row, index) => (

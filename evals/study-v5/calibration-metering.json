@@ -1,0 +1,11 @@
+{
+  "batch": "bdb943386410397162076dcf3238f4b9bd2e277496853b4901b1d89ecac1f323",
+  "calls": 83,
+  "changes": {
+    "evals/study-v5/batches.py": "935de5ef9df77a3f93894a5a4915e7ba9b8f76b2af6899826a14b57141086af3",
+    "evals/study-v5/receipts.py": "20951463245fd041f7201053b65904bdb0c50962fea44f52587625ac2a28eaac"
+  },
+  "generated_again": 0,
+  "observed": 2,
+  "reason": "native_FormatError_usage"
+}

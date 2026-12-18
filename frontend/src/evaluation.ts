@@ -1,4 +1,5 @@
 import { request } from './api';
+import type { BehaviorEvidence, BehaviorPair } from './behavior';
 import type { BudgetHandoffTrigger, MemoryEvidenceRef, MemoryUsage, PublicSelfTestResult } from './types';
 
 /** 独立评分回执；官方测试名区分缺陷复现与回归，不从进程退出码猜测通过。 */
@@ -11,10 +12,12 @@ export interface EvaluationGrade {
   };
 }
 
-/** 批次账本金额均为皮美元，1 USD 等于 10^12 皮美元。 */
+/** 每份账本使用其冻结计价单位；缺少金额字段表示未知，数值 0 表示已知为零。 */
 export interface EvaluationCost {
-  known_usd_picos: number; // 已收到有效用量的峰时估算。
-  reserved_usd_picos: number; // 已发请求尚缺可信回执的保留金额。
+  known_usd_picos?: number | null; // 美元账本已收到有效用量的估算；一美元为 10^12 皮美元。
+  reserved_usd_picos?: number | null; // 美元账本中尚待结算的金额。
+  known_microcredits?: number | null; // ECNU 峰时费用估算，1 credit 等于 10^6 microcredits。
+  reserved_microcredits?: number | null; // ECNU 账本待结算金额，单位为 microcredits。
 }
 
 /** 以题为单位的成败配对，未完成或证据异常的题不进入有效分母。 */
@@ -32,15 +35,20 @@ export interface EvaluationSlot {
 
 /** 一个已落盘试次的执行事实及独立评分。 */
 export interface EvaluationTrial extends EvaluationSlot {
-  host_entry?: { status: 'passed' | 'failed' | 'error'; output: string }; // 宿主在送评补丁上执行的独立入口复核，缺省表示无回执。
+  host_entry?: { status: 'passed' | 'failed' | 'error'; output?: string }; // 宿主独立入口复核；对照试次省略输出。
   entry?: {
     status: string; // Agent 自选用例在冻结脚本上的结果，或候选在验证后变化。
     entry_kind?: 'http' | 'admin' | 'cli' | 'api' | 'self'; // 原始问题可由宿主观测的操作边界。
     next_action?: string; // 已登记脚本仅覆盖下层组件时的修订建议。
-    coverage_review?: string | null; // 页面用例通过但只验证了一种显示状态时的核查提示。
-    progress?: {batch: number; state: string; paths?: string[]; path_count?: number}[]; // 定期采集的实际工作树差异。
-    baseline?: {status: string; command: string; output: string}; // 原始用户入口的命令与可见结果。
-    candidate?: {status: string; command: string; output: string}; // 针对已登记补丁、同一用例的回执。
+    baseline_reuses?: number; repro_paths?: string[]; // 当前试次复用同一基线次数及明确登记的脚本。
+    execution_requests?: {before_baseline: number; before_verification: number; after_verification: number}; // 以首次取得有效基线和已验补丁为界，摘要另计。
+    recoveries?: {batch: number; reason: string; remaining_seconds: number | null}[]; // 容器恢复后原试次的剩余秒数。
+    coverage_review?: string | null; // 入口复验后的补充核查建议，独立评分另列。
+    behavior?: BehaviorEvidence; // 当前仓库用例的检查数、风险与补充验证状态。
+    behavior_pair?: BehaviorPair; // 当前候选的主例和相邻行为，仅使用本次登记结果。
+    progress?: {batch: number; tools?: number; state: string; paths?: string[]; path_count?: number}[]; // 实际采样批次、已用工具数和工作树差异。
+    baseline?: {status: string; command?: string; output?: string}; // 原始入口复现，对照试次仅保留状态。
+    candidate?: {status: string; command?: string; output?: string; observations?: Record<string, {actual: unknown; expected: unknown}>}; // 同脚本复验，对照试次省略命令、输出与原始观察。
     files?: string[]; omitted?: string[]; submitted_sha256?: string; // 实际交付范围及指纹。
   };
   executor?: 'agent_harness' | 'mini_swe_agent'; // 当前试次的实际执行器。
@@ -90,6 +98,8 @@ export interface EvaluationGroup {
   patch_pass_rate?: number | null; // 独立修复比例，不要求Agent正常交付。
   known_usd_picos?: number; cost_complete?: boolean; // 包含失败任务的费用与完整性。
   cost_per_delivery_usd_picos?: number | null; cost_per_resolved_usd_picos?: number | null; // 两种成功口径的单位费用。
+  known_microcredits?: number | null; // ECNU 账本中的累计已知费用，单位为 microcredits。
+  cost_per_delivery_microcredits?: number | null; cost_per_resolved_microcredits?: number | null; // 每次交付和每次修复成功的费用估算，单位为 microcredits。
   cache_hit_ratio?: number | null; // 供应商实际缓存命中token占输入比例。
   summary_calls?: number; compression_trials?: number; context_limit_failures?: number; // 上下文机制触发事实。
   agent_seconds_p50?: number | null; agent_seconds_p95?: number | null; // 独立Agent耗时分位数。
@@ -132,19 +142,23 @@ export interface EvaluationReport {
   name: string; // 题集名称。
   created_at: string; // 创建时间，ISO格式。
   state: string; // 不完整、完成、停止或仅预检通过。
-  mode: string; // real_model、scripted或preflight，不混用成绩。
+  mode: string; // 记录的执行模式，区分真实模型、插件模型、脚本与仅评分预检。
+  model_source?: string | null; // 模型工厂的插件 ID 或注入点；预检和未记录来源的报告为空。
   model: string; // 请求模型名称，实际响应见Run轨迹。
+  provider?: string | null; // 本次实验冻结的服务商标识。
+  provider_name?: string | null; // 冻结时的服务商名称，缺省时可显示标识。
   provenance?: string; // 题集来源及适用限制。
   protocol_sha256?: string; // 题集、配置、代码指纹的联合摘要。
   stop_reason?: string | null; // 整批停止原因。
   active_trial?: (EvaluationSlot & { run_available?: boolean }) | null; // 最后登记的未结束试次。
   schedule?: EvaluationSlot[]; // 固定的完整计划，含未启动编号。
   budget?: EvaluationCost & {
-    limit_usd_picos: number; reservation_usd_picos: number; // 批次上限和每次发单预留。
+    limit_usd_picos?: number | null; reservation_usd_picos?: number | null; // 美元账本的批次上限和每次发单预留。
+    limit_microcredits?: number | null; reservation_microcredits?: number | null; // ECNU 账本的批次费用上限和单次预留，单位为 microcredits。
     calls_admitted: number; max_calls: number; // 已接纳及最大允许的请求数。
     known_tokens: number; max_known_tokens: number; // 已结算 token 和批次停止线。
-    pricing_url: string; // 冻结定价出处。
-    approved_holds?: { run_id: string; turn: number; reserved_usd_picos: number; receipt_sha256: string; approval_sha256: string }[]; // 经批准永久保留的未知费用，仍包含在总预留内。
+    pricing_url?: string | null; // 有冻结价格时保留其出处。
+    approved_holds?: { run_id: string; turn: number; reserved_usd_picos?: number; reserved_microcredits?: number; receipt_sha256: string; approval_sha256: string }[]; // 经批准保留的未知费用，计入同单位总预留。
   };
   campaign_phase?: 'calibration' | 'formal' | 'stability'; // 当前阶段，共用整轮累计账本。
   preflight_source_id?: string; // 已通过的独立零模型预检批次。

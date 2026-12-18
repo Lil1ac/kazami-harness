@@ -1,0 +1,27 @@
+{
+  "base": "6ba0c9b39b2a42ba25abff5884672c26bb80a0bccedf5479e2bc9c2ceeedeeab",
+  "original": {
+    "evals/pr-review-v1/plan.py": "ca3cbc97162436fd3d5dff8b52b99751354937a46a11206c25e06752f731ddd6",
+    "evals/pr-review-v1/dataset.py": "c4977e3552b4f4cb10b041aebd143bd596bb2b6733af622f6dfe2b934e777789",
+    "evals/pr-review-v1/dispatch.py": "a1bca16f5ef250ee5135621e3319cabc6778fa49fcb99892a302990d17210634",
+    "evals/pr-review-v1/preregistration.md": "99660db3d03519d1b76a190acd135863ba3f89c1813f67af9473eaa372f2d38e",
+    "evals/rsi-v1/freeze.py": "3feaca1967a5e57727638bf7e70bebaf7dbf7d21dd5056494ecc636db14e0643",
+    "evals/rsi-v1/prepare.py": "400e4d6681f82cf8be5b0e2406a9dd4bfde047034c66e0e7571b76094a90117e",
+    "evals/rsi-v1/roster.py": "5f41ed68b0e8b35188f54fe3fbb86ec2aa1fa96d444c09efe773fbd41ea68f7a",
+    "evals/rsi-v1/meter.py": "c14fd782acc3c2cd98e040f4842b54d7518e76cca32aa639e45e5a078bf402be",
+    "evals/live_experiment.cjs": "13215c06f5d75231ab411691571cab02124e860da90695984b68d43084a35503"
+  },
+  "drivers": {
+    "evals/pr-review-v1/plan.py": "64c03a8984cf38b1bf5452d91f584937d3f2db7bbbbd2b92889a88c1010d2b12",
+    "evals/pr-review-v1/dataset.py": "c4977e3552b4f4cb10b041aebd143bd596bb2b6733af622f6dfe2b934e777789",
+    "evals/pr-review-v1/dispatch.py": "7f571bfbb5a9d1866c8d24b6c9c7b7b9d28fd1e87b48d16fb89129788e48d897",
+    "evals/pr-review-v1/preregistration.md": "99660db3d03519d1b76a190acd135863ba3f89c1813f67af9473eaa372f2d38e",
+    "evals/rsi-v1/freeze.py": "3feaca1967a5e57727638bf7e70bebaf7dbf7d21dd5056494ecc636db14e0643",
+    "evals/rsi-v1/prepare.py": "400e4d6681f82cf8be5b0e2406a9dd4bfde047034c66e0e7571b76094a90117e",
+    "evals/rsi-v1/roster.py": "5f41ed68b0e8b35188f54fe3fbb86ec2aa1fa96d444c09efe773fbd41ea68f7a",
+    "evals/rsi-v1/meter.py": "9f292fbbbab228670976fd5633b00803d72a71b2e56711e25906e4b566cf18d4",
+    "evals/live_experiment.cjs": "13215c06f5d75231ab411691571cab02124e860da90695984b68d43084a35503"
+  },
+  "first": "66e75f41e0365087cf78bd670d60c516bb11cf90ad30b11f12cc0c50d74c5d8a",
+  "note": "首个开发请求 HTTP 200，但缺合法内容及用量。保留原回执，不重试。增加首帧分类和异常名，余下开发阶段串行。"
+}

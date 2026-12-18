@@ -45,7 +45,7 @@ def check_automation(controller, name: str, arguments: dict, inputs: dict, hook:
     rule = current_rule(controller.context.runs_root, origin)
     # 每次副作用都核对源目录和宿主配置；暂停仅停止新调度，保留在途运行的原许可。
     from agent_harness.automations.service import environment_snapshot
-    snapshot = environment_snapshot(rule["definition"], controller.context.runs_root, rule["host_config"])
+    snapshot = environment_snapshot(rule["definition"], controller.context.runs_root, rule["host_config"], rule["environment"]["config"])
     if snapshot["fingerprint"] != rule["environment"]["fingerprint"]:
         raise TaskError("automation_source_changed", "自动化项目、配置或入口内容变化，未执行新动作。")
     grant = rule.get("grant")

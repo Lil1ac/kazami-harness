@@ -86,11 +86,12 @@ def read_file(path: Path) -> tuple[dict, bytes]:
         raise TaskError("integration_unsupported_file", "集成仅支持大小受限的普通文件。")
     with path.open("rb") as stream:
         opened = os.fstat(stream.fileno())
-        raw = stream.read(MAX_BYTES + 1)
+        # 按已核对的文件大小多读一字节检测增长，避免每个小文件在 Windows 都申请 256 MiB。
+        raw = stream.read(before.st_size + 1)
         after = os.fstat(stream.fileno())
     final = path.lstat()
     signatures = [(value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns) for value in (before, opened, after, final)]
-    if len(set(signatures)) != 1 or len(raw) > MAX_BYTES:
+    if len(set(signatures)) != 1 or len(raw) != before.st_size:
         raise TaskError("integration_files_changed", "读取代码期间文件发生变化，请重新准备。")
     return entry(raw, before.st_mode), raw
 
@@ -127,8 +128,9 @@ class IntegrationFiles:
             raise TaskError("integration_evidence_invalid", "成果内容核验失败。")
         return raw
 
-    def git_tree(self, root: Path, tree: str, *, git_dir: Path | None = None) -> dict:
-        """批量读取root固定tree的原始blob，返回完整清单；git_dir非空时显式指定来源仓库。
+    @staticmethod
+    def tree_contents(root: Path, tree: str, *, git_dir: Path | None = None) -> dict[str, tuple[bytes, int]]:
+        """从 root 批量读取固定 tree 的原始内容与文件模式，不落盘；git_dir 非空时指定来源仓库。
 
         不使用git archive，避免export-ignore/export-subst属性删改固定成果；不调用过滤器。
         """
@@ -165,7 +167,12 @@ class IntegrationFiles:
             position = start + size + 1
         if sum(len(contents[oid]) for _, oid, _ in entries) > MAX_BYTES:
             raise TaskError("integration_snapshot_limit", "完整集成代码超过256MiB。")
-        return {name: self.save(contents[oid], mode) for name, oid, mode in entries}
+        return {name: (contents[oid], mode) for name, oid, mode in entries}
+
+    def git_tree(self, root: Path, tree: str, *, git_dir: Path | None = None) -> dict:
+        """保存 root 的固定 tree 并返回证据清单；git_dir 非空时从该仓库读取。"""
+        contents = self.tree_contents(root, tree, git_dir=git_dir)
+        return {name: self.save(raw, mode) for name, (raw, mode) in contents.items()}
 
     def scan(self, root: Path, names: list[str]) -> dict:
         """稳定采集 root 的 names 普通文件，缺失路径视为删除；返回完整有界清单。"""
@@ -252,6 +259,12 @@ def normalized(raw: bytes) -> bytes:
 def fingerprint(manifest: dict) -> str:
     """返回已排序文件清单 manifest 的稳定指纹；不访问现场文件。"""
     return payload_digest(manifest)
+
+
+def tree_fingerprint(root: Path, tree: str, *, git_dir: Path | None = None) -> str:
+    """按工作树相同口径计算 root 中固定 tree 的规范指纹；git_dir 非空时指定来源库，异常时拒绝比较。"""
+    contents = IntegrationFiles.tree_contents(root, tree, git_dir=git_dir)
+    return fingerprint({name: entry(normalized(raw), mode) for name, (raw, mode) in contents.items()})
 
 
 def workspace_fingerprint(root: Path) -> str | None:

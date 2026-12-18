@@ -59,12 +59,20 @@ def _absolute(base: Path, raw: object) -> Path:
 
 
 def prepare_project_test(preset: ProjectPreset, base: Path) -> ProjectPreset:
-    """固定 preset 的测试可执行入口，返回独立副本；空命令不预检，base 解释相对程序路径。"""
-    if not preset.test_argv:
-        return preset.model_copy(deep=True)
-    program = preset.test_argv[0]
+    """固定 preset 的回归和分项检查入口；base 解释相对程序路径，无效命令拒绝整次设置。"""
+    return preset.model_copy(update={
+        "test_argv": _prepare_command(preset.test_argv, base),
+        "issue_argv": {name: _prepare_command(argv, base) for name, argv in preset.issue_argv.items()},
+    }, deep=True)
+
+
+def _prepare_command(argv: list[str], base: Path) -> list[str]:
+    """核验 argv 首项并返回固定入口的参数，base 是项目根目录；空列表跳过，始终不启动进程。"""
+    if not argv:
+        return []
+    program = argv[0]
     if program in {"python", "python3"}:
-        return preset.model_copy(deep=True)  # 任务接纳时与模型命令一起按实际项目解释器固定。
+        return list(argv)  # 任务接纳时与模型命令一起按实际项目解释器固定。
     if "{workspace}" in program:
         raise ConfigurationError("项目测试入口不能来自任务工作树。")
     local = base / program
@@ -79,7 +87,7 @@ def prepare_project_test(preset: ProjectPreset, base: Path) -> ProjectPreset:
         raise ConfigurationError("项目测试入口必须是可执行文件。")
     if os.name == "nt" and executable.suffix.lower() not in {".exe", ".com"}:
         raise ConfigurationError("Windows 项目测试需通过 .exe 或 .com 解释器启动。")
-    return preset.model_copy(update={"test_argv": [str(executable), *preset.test_argv[1:]]})
+    return [str(executable), *argv[1:]]
 
 
 def load_web_config(path: Path | None = None, *, project_dir: Path | None = None) -> WebConfig:

@@ -63,7 +63,8 @@ async function requestQuit(): Promise<void> {
   if (quitting) return;
   quitting = true;
   try {
-    const state = backend
+    // 网关的退出只断开客户端。托管任务继续由节点执行，断网时退出也不依赖节点响应。
+    const state = backend && !process.env.KAZAMI_WORKER_URL
       ? await backend
           .read<{ active_run_ids: string[]; queue_pending: number; scheduler: { active_jobs: string[] } }>(
             "/api/options",
@@ -293,7 +294,7 @@ async function start(): Promise<void> {
       },
     ]),
   );
-  await window.loadURL(origin + "/runs");
+  await window.loadURL(origin + "/issues");
 }
 
 if (!locked) {

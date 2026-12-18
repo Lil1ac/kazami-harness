@@ -13,15 +13,10 @@ from agent_harness.schemas import RunConfig
 
 from agent_harness.providers.base import ModelDelta, ModelError, ModelResponse, ToolCall
 from agent_harness.providers.streaming import StreamAssembler
+from agent_harness.providers.connection import certificate_error, model_transport
 
 
 _RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
-_RETRYABLE_TRANSPORT_ERRORS = (
-    httpx.ConnectError,
-    httpx.ConnectTimeout,
-    httpx.ReadError,
-    httpx.ReadTimeout,
-)
 _TOKEN_FIELDS = (
     "prompt_tokens",
     "completion_tokens",
@@ -29,20 +24,6 @@ _TOKEN_FIELDS = (
     "prompt_cache_hit_tokens",
     "prompt_cache_miss_tokens",
 )
-
-
-def _certificate_error(error: BaseException) -> bool:
-    """沿error的异常链识别证书校验失败并返回布尔值；不回传底层正文，循环或过深链有界停止。"""
-    visited = set()
-    current = error
-    for _ in range(16):
-        if current is None or id(current) in visited:
-            break
-        visited.add(id(current))
-        if isinstance(current, ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in str(current):
-            return True
-        current = current.__cause__ or current.__context__
-    return False
 
 
 def _protocol_error() -> ModelError:
@@ -72,6 +53,15 @@ def _usage(payload: object) -> dict | None:
             if type(value) is not int or value < 0:
                 raise _protocol_error()
             usage[field] = value
+    if "prompt_tokens_details" in payload and payload["prompt_tokens_details"] is not None:
+        details = payload["prompt_tokens_details"]
+        if not isinstance(details, dict):
+            raise _protocol_error()
+        if "cached_tokens" in details and details["cached_tokens"] is not None:
+            cached = details["cached_tokens"]
+            if type(cached) is not int or cached < 0:
+                raise _protocol_error()
+            usage["prompt_tokens_details"] = {"cached_tokens": cached}  # 保留标准缓存命中数供本轮费用估算。
     if "completion_tokens_details" in payload:
         details = payload["completion_tokens_details"]
         if not isinstance(details, dict):
@@ -207,14 +197,15 @@ class ChatCompletionsClient:
         self._on_delta = on_delta  # 完整响应验证前的展示观察器，不允许执行工具。
         self._entered = False
         # 禁用环境代理与重定向，确保凭据只发送到绑定端点。
+        verify = ssl.create_default_context()
         self._client = httpx.AsyncClient(
             headers={"Authorization": f"Bearer {api_key}"} if config.requires_model_key else {},
             timeout=httpx.Timeout(config.limits.model_turn_timeout_seconds),
             follow_redirects=False,
             trust_env=False,
             # Windows等平台的系统信任库可能包含受管理网络所需的根证书；仍强制验签和主机名校验。
-            verify=ssl.create_default_context(),
-            transport=transport,
+            verify=verify,
+            transport=model_transport(transport, verify),
         )
 
     async def __aenter__(self) -> "ChatCompletionsClient":
@@ -240,6 +231,18 @@ class ChatCompletionsClient:
 
     async def complete(self, messages: list[dict], tools: list[dict]) -> ModelResponse:
         """流式发送 messages/tools 并返回完整响应；单轮预算覆盖读流、重试与退避。"""
+        return await self._complete(messages, tools)
+
+    async def complete_structured(self, messages: list[dict], schema: dict) -> ModelResponse:
+        """用 messages 发起无工具提议，返回完整响应。仅已核实的官方模型接收 schema 约束。"""
+        # 同名第三方模型未必支持约束解码，工单提取和策略生成只在已核对的连接启用约束。
+        if (self.endpoint == "https://chat.ecnu.edu.cn/open/api/v1/chat/completions"
+                and self._config.requested_model == "ecnu-plus"):
+            return await self._complete(messages, [], schema)
+        return await self.complete(messages, [])
+
+    async def _complete(self, messages: list[dict], tools: list[dict], schema: dict | None = None) -> ModelResponse:
+        """组装 messages 和 tools 并读取响应。schema 缺省时沿用普通请求体及相同的超时、用量校验。"""
         if not self._entered:
             raise ModelError("model_not_ready", "模型客户端必须在异步上下文中使用。")
         body = {
@@ -251,6 +254,10 @@ class ChatCompletionsClient:
         }
         if tools:
             body["tools"] = tools
+        elif schema is not None:
+            body["response_format"] = {"type": "json_schema", "json_schema": {
+                "name": "issue" if schema.get("title") == "Interpretation" else "mutation", "schema": schema,
+            }}
         try:
             # 超时预算包含每次 HTTP 请求及退避，不能因重试把单轮时间扩大数倍。
             async with asyncio.timeout(self._config.limits.model_turn_timeout_seconds):
@@ -259,7 +266,7 @@ class ChatCompletionsClient:
             raise ModelError("model_timeout", "模型轮次超时，已停止本轮请求。") from None
 
     async def _complete_with_retries(self, body: dict) -> ModelResponse:
-        """发送 body，首个内容片段前可重试临时故障；开始输出后断流立即停止，返回完整校验结果。"""
+        """发送 body，只有明确的临时 HTTP 状态按配置重试；读写失败即停止，成功返回完整校验结果。"""
         attempts = self._config.limits.max_http_attempts_per_turn
         for attempt in range(1, attempts + 1):
             if self._on_attempt is not None:
@@ -273,18 +280,12 @@ class ChatCompletionsClient:
                         raise _http_error(response.status_code)
                     else:
                         return _parse_response(await assembler.read(response))
-            except _RETRYABLE_TRANSPORT_ERRORS as error:
+            except httpx.RequestError as error:
                 diagnostic = {"stage": "stream" if assembler.received_content else "request", "exception_type": type(error).__name__, "received_content": assembler.received_content}
-                if _certificate_error(error):
+                if certificate_error(error):
                     raise ModelError("model_tls_verification", "模型服务证书校验失败，请检查系统受信任证书；修正后再接续。", transport_diagnostic=diagnostic) from None
                 if assembler.received_content:
                     raise ModelError("model_stream_interrupted", "模型输出连接中断，已保留收到的内容，未重新执行请求。", transport_diagnostic=diagnostic) from None
-                if attempt == attempts:
-                    raise ModelError("model_transport", "模型服务连接失败，已用完本轮重试次数。", transport_diagnostic=diagnostic) from None
-            except httpx.RequestError as error:
-                diagnostic = {"stage": "stream" if assembler.received_content else "request", "exception_type": type(error).__name__, "received_content": assembler.received_content}
-                if _certificate_error(error):
-                    raise ModelError("model_tls_verification", "模型服务证书校验失败，请检查系统受信任证书；修正后再接续。", transport_diagnostic=diagnostic) from None
                 raise ModelError("model_transport", "模型请求传输失败，已停止本轮请求。", transport_diagnostic=diagnostic) from None
             # 固定上限防止服务端 Retry-After 或连续故障消耗无界等待时间。
             await asyncio.sleep(min(0.1 * (2 ** min(attempt - 1, 4)), 1.0))

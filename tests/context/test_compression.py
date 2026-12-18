@@ -34,7 +34,7 @@ def _manifest(tmp_path: Path, **context: object) -> RunManifest:
         run_id=uuid4(), task=TaskSpec(prompt="保留兼容接口 USER_CONSTRAINT，完成小修改。", workspace=workspace),
         config=trusted_config(
             tools=["read_file"], limits=RunLimits(max_model_turns=15),
-            context=ContextPolicy(compression="hybrid", **context),
+            context=ContextPolicy(**{"compression": "hybrid", **context}),
         ),
     )
     if "max_input_bytes" in context:
@@ -158,7 +158,8 @@ def test_groups_protect_failures_and_reject_incomplete_pair() -> None:
 
 def test_offload_readback_uses_real_tool_and_keeps_raw_history(tmp_path: Path) -> None:
     """大结果外置后模型通过真实read_context取回中间标记，事件仍保存原始结果。"""
-    manifest = _manifest(tmp_path, inline_tool_bytes=1024)
+    # 关闭按回执预算分页，专门测试超大单页外置与回读路径。
+    manifest = _manifest(tmp_path, inline_tool_bytes=1024, budget_projection=False)
     payload = "HEAD\n" + "abcd" * 1500 + "\nMIDDLE_EVIDENCE\n" + "xyz" * 500 + "\nTAIL"
     (manifest.task.workspace / "large.txt").write_bytes(payload.encode("utf-8"))
     requests = []
@@ -191,9 +192,10 @@ def test_offload_readback_uses_real_tool_and_keeps_raw_history(tmp_path: Path) -
 
 
 @pytest.mark.parametrize("invalid", [False, True])
-def test_hybrid_summary_is_budgeted_and_invalid_output_is_not_committed(tmp_path: Path, invalid: bool) -> None:
-    """真实适配器摘要计入轮次/HTTP/token；无效JSON停止且不提交摘要投影。"""
-    manifest = _manifest(tmp_path, max_input_bytes=15000, inline_tool_bytes=20000, keep_recent_groups=1, budget_projection=False)
+@pytest.mark.parametrize("mode", ["hybrid", "scoped"])
+def test_hybrid_summary_is_budgeted_and_invalid_output_is_not_committed(tmp_path: Path, invalid: bool, mode: str) -> None:
+    """在 mode 的预算压力下验证摘要计入轮次，用 invalid 注入坏 JSON 验证不提交。"""
+    manifest = _manifest(tmp_path, compression=mode, max_input_bytes=15000, inline_tool_bytes=20000, keep_recent_groups=1, budget_projection=False)
     server = CompressionServer(summary="无效的自然语言摘要" if invalid else None)
     outcome = asyncio.run(run_task(manifest, tmp_path / "runs", "offline-key", transport=httpx.MockTransport(server.handle)))
     history = RunStore.read(tmp_path / "runs", str(manifest.run_id))
@@ -214,6 +216,22 @@ def test_hybrid_summary_is_budgeted_and_invalid_output_is_not_committed(tmp_path
         assert len(history_messages(history)) == 1 + server.observations * 2 + 1
         for request in server.summaries:
             assert not request.get("tools") and len(json.dumps({"messages": request["messages"], "tools": []}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) <= manifest.config.context.max_input_bytes
+
+
+def test_issue_constraints_survive_hybrid_summary(tmp_path: Path) -> None:
+    """用 tmp_path 触发真实摘要，确认保留条件、待查项、阻塞意见和作业编号。"""
+    from agent_harness.schemas import IssueSnapshot, IssueCriterion
+    manifest = _manifest(tmp_path, compression="hybrid", max_input_bytes=15000, inline_tool_bytes=20000,
+                         keep_recent_groups=1, budget_projection=False)
+    manifest.task.issue = IssueSnapshot(id=uuid4(), revision=3, description="两条显示路径", actual="只读显示错误",
+        expected="显示原文", constraints="KEEP_STORAGE_FORMAT", steps="打开页面", commands={}, timeout_seconds=30,
+        environment_digest="offline", criteria=[IssueCriterion(id="c", text="CHECK_READONLY")])
+    manifest.task.issue_context = '{"待核对":"VERIFY_JOB_42","阻塞":"BLOCKING_COMMENT_3"}'
+    server = CompressionServer()
+    outcome = asyncio.run(run_task(manifest, tmp_path / "runs", "offline-key", transport=httpx.MockTransport(server.handle)))
+    assert outcome.result.execution_status == "completed" and server.summaries
+    latest = json.dumps(server.execution[-1]["messages"], ensure_ascii=False)
+    assert all(s in latest for s in ("KEEP_STORAGE_FORMAT", "CHECK_READONLY", "VERIFY_JOB_42", "BLOCKING_COMMENT_3"))
 
 
 def test_summary_cancel_has_no_committed_replacement(tmp_path: Path) -> None:
@@ -312,7 +330,7 @@ def test_command_captured_stdout_is_recoverable_beyond_preview(tmp_path: Path) -
     assert outcome.result.tool_calls == 2 and outcome.result.cleanup_status in {"complete", "not_needed"}
 
 
-@pytest.mark.parametrize("mode", ["off", "masking", "hybrid"])
+@pytest.mark.parametrize("mode", ["off", "masking", "hybrid", "scoped"])
 def test_summary_budget_zero_never_starts_summary(tmp_path: Path, mode: str) -> None:
     """摘要上限为零时不调用整理模型；各策略仍遵守总轮次与输入硬限制。"""
     manifest = _manifest(tmp_path, max_input_bytes=15000, max_summary_calls=0, keep_recent_groups=1)

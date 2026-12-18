@@ -150,8 +150,9 @@ def test_command_receipt_only_carries_its_own_output_references(tmp_path):
     assert len(executor.artifact_refs) == 34
 
 
-def test_repository_preflight_errors_never_call_model(tmp_path, monkeypatch):
-    """参考修复通过但基线回归失败时拒绝付费，完整保留环境错误证据。"""
+@pytest.mark.parametrize("process_error,reason", [(False, "invalid_case"), (True, "preflight_environment")])
+def test_repository_preflight_errors_never_call_model(tmp_path, monkeypatch, process_error, reason):
+    """在 tmp_path 的隔离目录用 monkeypatch 模拟评分；process_error 控制进程中断，reason 为预期分类。"""
     record = {"instance_id": "fixture-1", "problem_statement": "fixed issue", "patch": "gold", "repo": "org/repo",
               "FAIL_TO_PASS": '["bug"]', "PASS_TO_PASS": '["regression"]'}
     (tmp_path / "record.json").write_text(json.dumps(record), encoding="utf-8")
@@ -173,6 +174,8 @@ def test_repository_preflight_errors_never_call_model(tmp_path, monkeypatch):
 
     async def grade(self, patch, evidence):
         """按patch是否为参考解生成证据；evidence只定位输出，返回有回归失败的基线。"""
+        if process_error and not patch:
+            return {"status": "error", "reason": "grading_process_failed"}
         return {"status": "passed" if patch else "failed", "official": {"tests_status": {
             "FAIL_TO_PASS": {"success": [], "failure": ["bug"]}, "PASS_TO_PASS": {"success": [], "failure": ["regression"]}}}}
 
@@ -184,7 +187,7 @@ def test_repository_preflight_errors_never_call_model(tmp_path, monkeypatch):
     config = configured_run(tools=["read_file"], memory={"use": False, "capture": False})
     report = asyncio.run(evaluate(tmp_path / "suite.json", config, Experiment(), tmp_path / "runs", tmp_path / "work",
                                   "", swe_python=Path(__file__), preflight_only=True))
-    assert report["stop_reason"] == "invalid_case" and report["trials"] == []
+    assert report["stop_reason"] == reason and report["trials"] == []
     assert report["preflight"][0]["baseline_valid"] is False
 
 

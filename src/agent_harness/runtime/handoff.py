@@ -186,6 +186,8 @@ async def start_verified_root_handoff(
 def _verified_handoff_current(session: "Session") -> bool:
     """返回 session 已封存的公开核验仍与当前候选一致，旧式末轮收尾不要求公开自测。"""
     facts = session.turn.root_handoff_facts or {}
+    if session.progress.local_finish:
+        return root_handoff_facts(session) == facts
     expected = facts.get("public_self_test")
     return expected is None or (
         _published_self_test(session.executor.public_self_test_facts()) == expected

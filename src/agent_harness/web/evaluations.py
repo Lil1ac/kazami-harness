@@ -5,8 +5,9 @@ import json
 from pathlib import Path
 from typing import Literal
 from uuid import UUID
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.responses import FileResponse
+from agent_harness.evaluation.behavior_pair_report import behavior_pair_json, project_behavior_pairs
 from agent_harness.evaluation.engine import read_report, report_path
 
 
@@ -76,8 +77,9 @@ def attach_entry_reviews(directory: Path, report: dict) -> None:
 def install_evaluation_routes(app: FastAPI, manager) -> None:
     """为app安装当前manager数据目录的报告查询；不接受任意文件路径，返回None。"""
     @app.get("/api/evaluations")
-    async def evaluations() -> dict:
-        """返回最多100份最新报告摘要；损坏记录单独计数，不执行修复。"""
+    async def evaluations(response: Response) -> dict:
+        """返回最多100份最新报告摘要，损坏记录单独计数；用 response 禁止缓存运行中快照。"""
+        response.headers["Cache-Control"] = "no-store"
         root = manager.runs_root / ".evaluations"
         if root.resolve() != root or not root.exists():
             return {"items": [], "unreadable": 0}
@@ -95,11 +97,13 @@ def install_evaluation_routes(app: FastAPI, manager) -> None:
         return {"items": reports[:100], "unreadable": unreadable}
 
     @app.get("/api/evaluations/{identifier}")
-    async def evaluation(identifier: UUID) -> dict:
-        """返回identifier冻结报告；缺失返回404，损坏返回503，不从当前库补造历史。"""
+    async def evaluation(identifier: UUID, response: Response) -> dict:
+        """返回 identifier 的当前报告视图，用 response 禁止缓存；缺失返回404，损坏返回503。"""
+        response.headers["Cache-Control"] = "no-store"
         try:
             report = read_report(manager.runs_root, str(identifier))
             attach_entry_reviews(report_path(manager.runs_root, str(identifier)).parent, report)
+            project_behavior_pairs(report)
             campaign_path = manager.runs_root.parent / "campaign.json"
             if report.get("recovery") and campaign_path.is_file():
                 campaign = json.loads(campaign_path.read_text(encoding="utf-8"))
@@ -123,6 +127,19 @@ def install_evaluation_routes(app: FastAPI, manager) -> None:
             raise HTTPException(404, "评测报告不存在") from None
         except (ValueError, OSError):
             raise HTTPException(503, "评测报告无法核对") from None
+
+    @app.get("/api/evaluations/{identifier}/behavior-pairs.json")
+    async def evaluation_behavior_pairs(identifier: UUID) -> Response:
+        """返回 identifier 的行为对照 JSON 附件，无公开记录返回404，损坏返回503。"""
+        headers = {"Cache-Control": "no-store"}
+        try:
+            content = behavior_pair_json(manager.runs_root, identifier)
+        except FileNotFoundError:
+            raise HTTPException(404, "无可导出的行为对照", headers=headers) from None
+        except (ValueError, OSError, KeyError, TypeError):
+            raise HTTPException(503, "评测报告无法核对", headers=headers) from None
+        headers["Content-Disposition"] = f'attachment; filename="behavior-pairs-{identifier}.json"'
+        return Response(content, media_type="application/json", headers=headers)
 
     @app.get("/api/evaluations/{identifier}/patches/{run_id}")
     async def evaluation_patch(identifier: UUID, run_id: UUID):

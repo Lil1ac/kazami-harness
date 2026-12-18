@@ -1,0 +1,137 @@
+--- a/src/agent_harness/evaluation/engine.py
++++ b/src/agent_harness/evaluation/engine.py
+@@ -9,7 +9,8 @@
+ from pathlib import Path
+ import random
+ from itertools import permutations
+-from agent_harness.evaluation.reproduction import GUIDE, RepositoryDelivery
++from agent_harness.evaluation.reproduction import GUIDE, RepositoryDelivery, entry_requirement
++from agent_harness.evaluation.behavior_pair import PAIR_GUIDE
+ from types import SimpleNamespace
+ import sys
+ import time
+@@ -626,6 +627,8 @@
+                             and "run_command" in trial_config.tools and not public_self_test)
+             if verify_entry:
+                 trial_config.system_prompt = (trial_config.system_prompt or "") + "\n" + GUIDE
++                if entry_requirement(case["prompt"], environment.record["repo"])[0] == "self":
++                    trial_config.system_prompt += PAIR_GUIDE
+             task = prepare_task(case["prompt"], workspace, python_executable=sys.executable)
+             manifest = RunManifest(run_id=UUID(planned["run_id"]), task=task, config=trial_config)
+             validate_execution(manifest, api_key)
+--- a/src/agent_harness/evaluation/repository.py
++++ b/src/agent_harness/evaluation/repository.py
+@@ -529,6 +529,8 @@
+                 progress.candidate = "source" if sources else "auxiliary" if names else "empty"
+                 if sources:
+                     progress.evidence("sources", sources)
++                    if self.delivery.pair:
++                        self.delivery.pair.saw_source = True
+                 self.delivery.progress.append({"batch": self.batch_count, "tools": progress.calls,
+                                                "state": progress.candidate, "paths": names[:12], "path_count": len(names)})
+         if progress.candidate == "source":
+@@ -569,6 +571,8 @@
+                 async with asyncio.timeout_at(self.run_deadline):
+                     try:
+                         checked = await self.delivery.candidate(list(self.delivery.selected), self.inner.config.limits.command_timeout_seconds)
++                        if checked["status"] != "verified" and self.delivery.pair and self.delivery.pair.message:
++                            return self.delivery.pair.message
+                     except ValueError as error:
+                         return str(error)
+             if checked["status"] == "verified":
+@@ -738,6 +742,7 @@
+             error = None
+             if fact["status"] != "verified":
+                 error = (fact["candidate"].get("next_action")
++                         or (self.delivery.pair and self.delivery.pair.message)
+                          or "候选未通过同一入口验证，请对照实际值、预期值和入口路径修正实现。")
+         elif action == "harness-compare" and len(paths) >= 2:
+             comparison = await self.delivery.compare(paths[0], paths[1], seconds, paths[2:])
+@@ -758,6 +763,9 @@
+             try:
+                 result = await self.inner.invoke(name, arguments_json, call)
+                 if name in {"write_file", "edit_file"} and result.get("ok"):
++                    if self.delivery and self.delivery.pair:
++                        path = json.loads(arguments_json)["path"]
++                        self.delivery.pair.edited.add(PurePosixPath(path).as_posix())
+                     self.public_self_test_facts()
+                 return result
+             finally:
+@@ -793,6 +801,8 @@
+                         "error": None if fact["status"] == "passed" else {
+                             "code": fact["reason"], "message": "公开自测未通过；查看本次回执和日志",
+                         }, "artifact_refs": fact["artifact_refs"]}
++            if self.delivery and self.delivery.pair:
++                self.delivery.pair.opaque_command = True
+             command = 'source /opt/miniconda3/bin/activate testbed && cd "/testbed/$1" && shift && exec "$@"'
+             result = await self.environment.command(self.workspace, ["-c", command, "agent", relative, *args.argv],
+                 self.inner.config.limits.command_timeout_seconds, deadline=call.deadline)
+--- a/src/agent_harness/evaluation/reproduction.py
++++ b/src/agent_harness/evaluation/reproduction.py
+@@ -8,6 +8,7 @@
+ import subprocess
+ 
+ from agent_harness.evaluation.public_comparison import classify, public_observation, test_command
++from agent_harness.evaluation.behavior_pair import BehaviorPair
+ 
+ 
+ DEFAULT_SCRIPT = "harness-repro.py"  # 所有仓库工具使用同一个工作区根目录相对路径。
+@@ -209,6 +210,8 @@
+         self.fact: dict = {}  # 前端及收尾共享的最近入口回执。
+         self.attempt = 0  # 防止后续复验覆盖旧的失败输出。
+         self.requirement = entry_requirement(issue, environment.record["repo"]) if issue else ("self", "")  # 入口类型与目标名。
++        # 只在无专门入口观察器时启用，状态不跨试次共享。
++        self.pair = BehaviorPair(issue, getattr(environment, "archive", None)) if self.requirement[0] == "self" else None
+         self.progress: list[dict] = []  # 来源于当前工作树的阶段检查，保留在送评报告中。
+         self.repro_paths: set[str] = set()  # 明确登记过的仓库脚本，与普通产品源码分开统计。
+         self.baseline_reuses = 0  # 同一试次内复用有效基线的次数。
+@@ -235,6 +238,9 @@
+         baseline = await replay(self.environment, self.script, "", self.folder / f"{self.attempt}-baseline", seconds,
+                                 self.requirement)
+         self.fact = {"baseline": baseline, "status": "unverified", "entry_kind": self.requirement[0]}
++        if self.pair:
++            receipt = self.folder / f"{self.attempt}-baseline" / "pair.json"
++            self.fact["behavior_pair"] = self.pair.register(self.script, baseline, self.repro_paths, receipt)
+         if baseline["status"] == "error":
+             self.fact["next_action"] = baseline["next_action"]
+         elif self.requirement[0] != "self" and not baseline["observed_entries"]:
+@@ -278,6 +284,8 @@
+         fingerprint = digest_bytes(patch.encode())
+         reusable = self.fact.get("status") == "verified" and self.fact.get("patch_sha256") == fingerprint
+         self.selected = selected
++        if self.pair:
++            self.pair.saw_source = True
+         if reusable:
+             self.fact.update(selected=list(selected), omitted=sorted(set(paths) - set(names)))
+             return self.fact
+@@ -286,6 +294,9 @@
+         self._bind_comparison(fingerprint)
+         self.fact.update(status="unverified", selected=list(self.selected), omitted=sorted(set(paths) - set(names)),
+                          patch_sha256=fingerprint, patch_bytes=len(patch.encode()), preview=patch[:2400])
++        if self.pair:
++            # 超时或取消可中断下方的等待，在切换指纹时立即撤销上一候选的分项证明。
++            self.fact["behavior_pair"] = self.pair.interrupted()
+         candidate = await replay(self.environment, self.script, patch, self.folder / f"{self.attempt}-candidate", seconds,
+                                  self.requirement)
+         base = self.fact["baseline"].get("observations", {})
+@@ -301,6 +312,8 @@
+             same = same and bool(seen) and seen.issubset({identity(row) for row in candidate["observed_entries"]})
+         self.fact.update(candidate=candidate, status="verified" if same and candidate["status"] == "passed" else "unverified")
+         self.fact["coverage_review"] = coverage_review(self.requirement[0], candidate) if self.fact["status"] == "verified" else None
++        if self.pair:
++            self.fact["behavior_pair"] = self.pair.assess(self.fact["baseline"], candidate)
+         return self.fact
+ 
+     def _bind_comparison(self, fingerprint: str) -> None:
+@@ -357,4 +370,11 @@
+         if not self.fact.get("patch_sha256") or fingerprint != self.fact["patch_sha256"]:
+             result["status"] = "candidate_changed" if "patch_sha256" in self.fact else "unverified"
+             result.pop("comparison", None)
++            if "behavior_pair" in result and result["status"] == "candidate_changed":
++                # 最终送评文件改变只撤销本次投影，不能改写已留存的旧候选。
++                pair = result["behavior_pair"].copy()
++                for role in ("primary", "neighbor"):
++                    if pair[role] != "missing":
++                        pair[role] = "stale"
++                result["behavior_pair"] = dict(pair, reason="stale", feedback=False)
+         return result

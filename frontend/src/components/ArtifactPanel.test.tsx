@@ -3,6 +3,20 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { expect, it } from 'vitest';
 import { ArtifactPanel } from './ArtifactPanel';
 
+it('原始输出缺失时只显示历史预览', /* 历史预览不能充当可下载文件。 */ () => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  const path = 'artifacts/commands/command-a/stderr.bin';
+  client.setQueryData(['runtime', 'run-a'], {
+    commands: [{ run_id: 'run-a', id: 'command-a', missing_streams: ['stderr'],
+      result: { stderr_ref: path, stderr: 'ModuleNotFoundError' } }],
+  });
+  render(<QueryClientProvider client={client}>
+    <ArtifactPanel runId="run-a" artifacts={[{ path, location: 'run', kind: 'stderr' }]} status="complete" warnings={[]} />
+  </QueryClientProvider>);
+  expect(screen.getByText('ModuleNotFoundError')).toBeInTheDocument();
+  expect(screen.queryByRole('link')).not.toBeInTheDocument();
+});
+
 it('工作区历史文件与运行证据均保留快照下载入口', () => {
   // 下载由宿主读取该轮固定快照，不依赖共享工作树仍存在。
   const client = new QueryClient();

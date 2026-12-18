@@ -1,8 +1,10 @@
-"""工作区内的 UTF-8 分页、字面量搜索、原子写入与版本核验的局部编辑。"""
+"""工作区内的 UTF-8 分页、文本和 Python 定义检索、原子写入与版本核验的局部编辑。"""
 
 import codecs
 import fnmatch
 import hashlib
+import json
+import keyword
 import os
 import re
 import stat
@@ -250,6 +252,44 @@ def read_file(
     return result
 
 
+def fit_read_page(receipt: dict, inline_bytes: int) -> dict:
+    """按实际序列化字节预算收窄一次成功的 read_file 回执，返回与可见文本一致的游标。
+
+    receipt 是已附带运行及调用证据的工具结果；inline_bytes 是外置判断使用的 UTF-8 上限。
+    不重新访问文件或改写传入字典。原页可放下直接复用，连一个字符也无法容纳时沿用外置回读。
+    """
+    data = receipt.get("data")
+    if not isinstance(data, dict) or not data.get("content") or "offset" not in data:
+        return receipt
+
+    def fits(candidate: dict) -> bool:
+        """按运行时写入消息的相同 JSON 格式判断候选回执 candidate 是否无需外置。"""
+        return len(json.dumps(candidate, ensure_ascii=False, allow_nan=False).encode("utf-8")) <= inline_bytes
+
+    if fits(receipt):
+        return receipt
+    text = data["content"]
+    # 在字符边界二分，实际占用包含 JSON 转义、完整文件指纹、调用编号及分页元数据。
+    left, right = 1, len(text) - 1
+    best = receipt
+    while left <= right:
+        count = (left + right) // 2
+        visible = text[:count]
+        size = len(visible.encode("utf-8"))
+        page = {**data, "content": visible, "bytes_read": size,
+                "next_offset": data["offset"] + size, "eof": False}
+        if data.get("start_line") is not None:
+            # 截断点可能在一行中间，按字节续读才能避免跳过该行后半部分。
+            page.update(end_line=data["start_line"] + len(visible.splitlines()) - 1, next_line=None)
+        candidate = {**receipt, "data": page, "truncated": True}
+        if fits(candidate):
+            best = candidate
+            left = count + 1
+        else:
+            right = count - 1
+    return best
+
+
 def read_file_snapshot(workspace: Path, runs_root: Path, requested: str, max_bytes: int) -> bytes:
     """读取并核对 workspace 内 requested 的完整字节；max_bytes 是上限，超限拒绝，无写入。"""
     with _open_checked_file(workspace, runs_root, requested) as (_, stream, opened):
@@ -282,6 +322,21 @@ class SearchFilesArguments(DataModel):
         if not value.strip() or "\x00" in value:
             raise ValueError("路径或模式无效")
         return value
+
+
+# Python 检索插件按需公开符号模式，共享字面量查询的路径、预览和数量约束。
+class PythonSearchArguments(SearchFilesArguments):
+    mode: Literal["literal", "python_symbol", "find_references", "find_callers", "find_callees",
+                  "find_related_tests", "get_impact_scope"] = Field(
+        default="literal", description="literal 查原文，python_symbol 查定义，其他模式按完整标识符查引用、调用、测试或影响范围。"
+    )
+
+    @model_validator(mode="after")
+    def check_symbol(self) -> "PythonSearchArguments":
+        """返回已校验参数；符号模式的 query 不是合法的单个 Python 标识符时抛 ValueError。"""
+        if self.mode != "literal" and (not self.query.isidentifier() or keyword.iskeyword(self.query)):
+            raise ValueError("Python 符号检索需要单个类名、函数名或方法名")
+        return self
 
 
 # 写入参数要求调用方显式允许覆盖，默认仅能创建新文件。
@@ -388,6 +443,18 @@ def _literal_search_prefix(pattern: str) -> tuple[str, ...]:
     return tuple(parts)
 
 
+def _symbol_lines(text: str, query: str, mode: str, path: str) -> set[int]:
+    """按 mode 在已核验的 text 中查询 query，path 判定是否为测试，返回 1 起始行号。"""
+    from agent_harness.intelligence.symbols import matches, parse_python
+    parsed = parse_python(text)
+    if parsed["partial"]:
+        raise ValueError("Python 解析不完整")
+    direction = {"python_symbol": "definition", "find_related_tests": "tests", "get_impact_scope": "impact"}.get(
+        mode, mode.removeprefix("find_"))
+    tests = bool(re.search(r"(^|/)(tests?/|test_)|_test\.py$", path))
+    return {row[0] for row in parsed["rows"] if matches(direction, query, row, tests)}
+
+
 def search_files(
     workspace: Path,
     runs_root: Path,
@@ -413,6 +480,7 @@ def search_files(
     remaining_chars = preview_chars
     truncated = False
     directories = [start]
+    symbols = isinstance(arguments, PythonSearchArguments) and arguments.mode != "literal"
     prefix = _literal_search_prefix(arguments.glob)
     exact_file = len(prefix) == len(arguments.glob.split("/"))
     stop = False
@@ -464,6 +532,8 @@ def search_files(
                     continue
                 if not _glob_matches(relative.as_posix(), arguments.glob):
                     continue
+                if symbols and path.suffix.lower() not in {".py", ".pyi"}:
+                    continue
                 boundary.check_scanned_path(path, resolve=False)
                 if scanned_files >= MAX_SEARCH_FILES:
                     skipped["file_count_limit"] += 1
@@ -483,9 +553,20 @@ def search_files(
                     if reason in {"file_size_limit", "total_bytes_limit"}:
                         truncated = True
                     continue
-                for line_number, line in enumerate(text.splitlines(), start=1):
-                    if arguments.query not in line:
+                if symbols:
+                    try:
+                        definitions = _symbol_lines(text, arguments.query, arguments.mode, relative.as_posix())
+                    except (SyntaxError, ValueError, RecursionError):
+                        skipped["python_parse_error"] += 1
+                        truncated = True
                         continue
+                    # AST 使用物理行号。换页符等字符会被 splitlines 误当成额外换行。
+                    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+                    hits = ((number, lines[number - 1]) for number in sorted(definitions))
+                else:
+                    hits = ((number, line) for number, line in enumerate(text.splitlines(), 1)
+                            if arguments.query in line)
+                for line_number, line in hits:
                     visible = line[:remaining_chars]
                     clipped = len(visible) < len(line)
                     match = {

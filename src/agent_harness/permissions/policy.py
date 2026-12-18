@@ -8,13 +8,6 @@ from agent_harness.permissions.models import PermissionPolicy
 
 # 上下文按 asyncio 任务隔离；子 Agent 继承父级目录范围，普通宿主文件收集不受此上下文影响。
 FILE_SCOPE: ContextVar[tuple[Path, tuple[Path, ...]] | None] = ContextVar("permission_file_scope", default=None)
-READ_TOOLS = frozenset({"read_file", "search_files", "list_files", "read_context", "read_plan", "activate_skill", "read_skill_resource", "task_get", "task_list", "memory_get", "memory_search", "read_subagent", "wait_subagents", "team_get"})  # 无项目写入的已知工具。
-CONTROL_TOOLS = frozenset({"enter_plan_mode", "submit_plan", "ask_user_question", "delegate_readonly", "delegate_develop", "cancel_subagent", "task_create", "task_update", "memory_propose", "team_create", "team_add_member", "team_offer_task", "team_dispatch", "team_send_message", "team_stop"})  # 各自控制器继续验证归属和状态。
-
-
-def planning_allows(name: str) -> bool:
-    """返回规划阶段是否允许 name；规划控制器和统一权限入口共用这一份白名单。"""
-    return name in READ_TOOLS or name in {"enter_plan_mode", "submit_plan", "ask_user_question", "delegate_readonly", "cancel_subagent", "read_command", "wait_command", "stop_command"}
 
 
 def roots(workspace: Path, values: list[str]) -> tuple[Path, ...]:
@@ -30,30 +23,23 @@ def path_allowed(path: Path, allowed: tuple[Path, ...], *, directory: bool = Fal
     return any(path.is_relative_to(root) or (directory and root.is_relative_to(path)) for root in allowed)
 
 
-def evaluate(policy: PermissionPolicy, mode: str, name: str, *, planning: bool = False) -> str:
-    """返回 name 的 allow/deny/ask；policy 是宿主上限，mode 为会话选择，planning 为只读规划。
+def evaluate(policy: PermissionPolicy, mode: str, operation: str | None, *, planning: bool = False,
+             planning_allowed: bool = False, research_allowed: bool = False) -> str:
+    """将宿主 policy、会话 mode 与工具声明的操作/限制取交集，返回 allow/ask/deny。
 
-    此函数不访问文件、不保存决定。未知工具默认拒绝，读取 ask 暂不提供人工提升。
+    operation=None 或未知操作一律拒绝。只读和控制操作不会因 strict 模式而获得额外文件或命令权限。
     """
-    if name in {"read_command", "wait_command", "stop_command"}:
-        return "allow"  # 只访问宿主已授权启动的本 Run 命令；不能创建进程或扩展目录。
-    if planning and not planning_allows(name):
+    if operation in {"write", "command", "verification"} and (planning or mode == "research"):
+        return "deny"  # 写操作的硬上限归宿主；插件标记只允许进一步收窄权限。
+    if planning and not planning_allowed or mode == "research" and not research_allowed:
         return "deny"
-    if name in {"write_file", "edit_file"}:
-        category = "write"
-    elif name == "run_command":
-        category = "command"
-    elif name == "verification":
-        category = "verification"
-    elif name in READ_TOOLS:
+    if operation == "read":
         return "allow" if policy.read == "allow" else "deny"
-    elif name in CONTROL_TOOLS:
-        return "deny" if (mode == "research" and name in {"task_create", "task_update", "memory_propose", "delegate_develop", "team_create", "team_add_member", "team_offer_task", "team_dispatch", "team_send_message", "team_stop"}) else "allow"
-    else:
+    if operation in {"handle", "control"}:
+        return "allow"
+    if operation not in {"write", "command", "verification"}:
         return "deny"
-    if planning or mode == "research":
-        return "deny"
-    host = getattr(policy, category)
+    host = getattr(policy, operation)
     if host == "deny":
         return "deny"
     return "ask" if host == "ask" or mode == "strict" else "allow"

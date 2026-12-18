@@ -264,7 +264,7 @@ async def connection_probe(config, api_key: str, *, transport=None) -> dict:
 
 def main() -> int:
     """命令行 plan/apply/resume/pause；所有变更持单写锁，pause 只写独立标记，不启动执行器。"""
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description="审查或接续冻结的历史三阶段研究，沿用其模型、端点和美元账本。")
     parser.add_argument("action", choices=["plan", "apply", "resume", "pause"])
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--suite-root", type=Path, default=Path("evals/swe-three-arm"))
@@ -297,7 +297,7 @@ def main() -> int:
         if campaign.state.get("completed"):
             return 0
         try:
-            api_key = os.environ.get("DEEPSEEK_API_KEY", "")
+            api_key = os.environ.get(campaign.config.api_key_env or "", "")
             if not api_key:
                 raise ValueError("官方模型凭据不可用")
             atomic_json(root / "connection-probe.json", asyncio.run(connection_probe(campaign.config, api_key)))

@@ -1,0 +1,725 @@
+diff --git a/src/agent_harness/evaluation/behavior.py b/src/agent_harness/evaluation/behavior.py
+new file mode 100644
+--- /dev/null
++++ b/src/agent_harness/evaluation/behavior.py
+@@ -0,0 +1,228 @@
++"""仓库用例的验收条件、弱化信号和一次性复核。只使用公开需求、用例回执与基线源码归档。"""
++
++import ast
++from hashlib import sha256
++import json
++from pathlib import Path, PurePosixPath
++import re
++import tarfile
++
++from agent_harness.evaluation.public_comparison import test_command
++
++
++ROLES = ("positive", "negative", "regression")  # 正向结果、应拒绝或排除的情形、已有行为保持。
++_WEAKENING = {"criteria_removed", "expectation_changed", "weaker_check"}  # 风险信号，不自动否定诊断修正。
++
++
++def digest(value) -> str:
++    """返回 JSON 值 value 的稳定摘要，保留布尔与数字等类型差异，不受字典键顺序影响。"""
++    raw = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
++    return sha256(raw.encode()).hexdigest()
++
++
++def self_entries(output: str) -> list[str]:
++    """从容器输出 output 中返回唯一一份自选入口摘要；未观察到、格式异常或重复时返回空表。"""
++    prefix = "HARNESS_BEHAVIOR_TRACE "
++    lines = [s[len(prefix):] for s in output.splitlines() if s.startswith(prefix)]
++    if len(lines) != 1 or len(lines[0]) > 2304:
++        return []
++    try:
++        rows = json.loads(lines[0])
++    except (ValueError, RecursionError):
++        return []
++    if (not isinstance(rows, list) or len(rows) > 32
++            or not all(isinstance(row, str) and re.fullmatch("[a-f0-9]{64}", row) for row in rows)):
++        return []
++    return sorted(set(rows))
++
++
++def terms(text: str) -> set[str]:
++    """返回公开标识符或路径 text 的小写关键词，忽略常用的目录与测试前缀。"""
++    words = re.findall(r"[a-z][a-z0-9]{2,}", re.sub(r"([a-z])([A-Z])", r"\1 \2", text).lower())
++    return set(words) - {"test", "tests", "src", "lib", "testing", "init", "class", "def", "self", "return"}
++
++
++def _nodes(source: bytes, django: bool):
++    """从公开文件 source 枚举单条测试名和对应源码词，django 为真时只解析测试类方法。"""
++    try:
++        tree = ast.parse(source.decode("utf-8-sig"))
++    except (ValueError, SyntaxError, RecursionError, LookupError):
++        return
++    for node in tree.body:
++        owner = node.name if isinstance(node, ast.ClassDef) else ""
++        if (django and not owner) or (not django and owner and not owner.startswith("Test")):
++            continue
++        for method in node.body if owner else (node,):
++            if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) and method.name.startswith("test"):
++                names = {n.id for n in ast.walk(method) if isinstance(n, ast.Name)}
++                names.update(n.attr for n in ast.walk(method) if isinstance(n, ast.Attribute))
++                yield owner, method.name, terms(" ".join(names))
++
++
++def related_test(archive: Path, repo: str, selected: tuple[str, ...], patch: str, topic: set[str]):
++    """从公开基线 archive 推荐一个未修改的现有测试，返回 (运行器, 选择器) 或 None。
++
++    repo 仅用于匹配既有运行器，selected 是所选路径，patch 是实际补丁，topic 从公开需求提取。
++    只静态读取与修改模块同名或同目录的测试，不解包、不导入、不执行；归档不可用时跳过。
++    """
++    if not isinstance(archive, Path):
++        return None
++    django = repo == "django/django"
++    runner = "django" if django else "pytest"
++    sources = [PurePosixPath(s) for s in selected if "tests" not in PurePosixPath(s).parts]
++    modules = {p.stem.lstrip("_") for p in sources} - {"", "init__", "base", "utils", "models"}
++    paths = set().union(*(terms(str(p.parent)) for p in sources)) - terms(repo)
++    changed = terms(" ".join(line for line in patch[:65536].splitlines() if line.startswith(("@@", "+", "-"))))
++    choices = []
++    try:
++        with tarfile.open(archive, mode="r:") as tar:
++            files = []
++            for index, member in enumerate(tar):
++                if index >= 30000:
++                    break  # 内容分析只是建议，公开归档过大时不占用全部收尾时间。
++                if member.name in selected or not member.isfile() or not (0 < member.size <= 256 * 1024):
++                    continue
++                path = PurePosixPath(member.name)
++                if not (path.name.startswith("test_") or path.name in {"tests.py", "test.py"}
++                        or path.name.endswith("_test.py")) or path.suffix != ".py":
++                    continue
++                if django and path.parts[:1] != ("tests",):
++                    continue
++                stem = path.stem.removeprefix("test_").removesuffix("_test")
++                overlap = terms(path.as_posix()) & paths
++                rank = 4 * int(stem in modules) + len(overlap)
++                if rank:
++                    files.append((-rank, member.name, member))
++            # 优先相关性最强的模块，限制解析量。相同打分时使用稳定路径顺序。
++            for neg_rank, name, member in sorted(files, key=lambda f: f[:2])[:12]:
++                with tar.extractfile(member) as stream:
++                    for owner, method, body in _nodes(stream.read(), django):
++                        if django:
++                            module = name.removeprefix("tests/").removesuffix(".py").replace("/", ".")
++                            selector = ".".join((module, owner, method))
++                        else:
++                            selector = "::".join(filter(None, (name, owner, method)))
++                        try:
++                            _, file = test_command(runner, selector, repo)
++                        except ValueError:
++                            continue
++                        words = terms(owner + " " + method)
++                        score = 3 * len(words & topic) + 2 * len(words & changed) + len(body & changed)
++                        if file == name and score and re.fullmatch(r"[A-Za-z0-9_./:-]{1,240}", selector):
++                            choices.append((neg_rank - score, selector))
++    except (OSError, tarfile.TarError, EOFError, ValueError, RecursionError):
++        return None
++    return (runner, min(choices)[1]) if choices else None
++
++
++class BehaviorReview:
++    """每次仓库任务独享的验收记录。脚本或补丁换版时重新核验，历史仅用于提示复查。"""
++
++    def __init__(self, issue: str):
++        """用公开需求 issue 的摘要和关键词初始化，空文本表示调用方未提供需求，无返回值。"""
++        self.issue_sha256 = sha256(issue.encode()).hexdigest()  # 仅用于绑定公开需求，不复制题面。
++        self.topic = terms(issue[:4096])  # 只参与公开测试排序，不进入回执。
++        self.initial = {}  # 第一份有效红色基线的条件，用于检测重登记时已有要求消失。
++        self.previous = {}  # 最近一份有效基线的条件，执行错误不覆盖它。
++        self.failed_scripts = {}  # 补丁指纹对应最近一次复验失败的脚本摘要。
++        self.requested = None  # 至多一次引导，记录当时的补丁指纹和验收条件。
++        self.recommended = None  # 推荐的公开测试二元组，不执行也不改变选择文件。
++
++    def register(self, baseline: dict, script_sha: str, valid: bool) -> dict:
++        """根据 baseline 的观察生成脱敏条件，以 script_sha 绑定脚本；仅 valid 的有效失败更新历史。"""
++        criteria, changes = {}, set()
++        for name, pair in sorted(baseline.get("observations", {}).items()):
++            passed = digest(pair["actual"]) == digest(pair["expected"])
++            # 无显式角色时只依据基线事实区分缺陷与保持项，不从字段名推断业务含义。
++            role = pair.get("role", "regression" if passed else "positive")
++            criteria[digest(name)] = (role, digest(pair["expected"]), passed)
++        for history in (self.initial, self.previous):
++            if history.keys() - criteria.keys():
++                changes.add("criteria_removed")
++            if any(history[k][:2] != criteria[k][:2] for k in history.keys() & criteria.keys()):
++                changes.add("expectation_changed")
++        if valid:
++            self.initial = self.initial or criteria
++            self.previous = criteria
++        # 每项只有名称和期望的摘要及通过状态，补丁复验前没有候选结果。
++        checks = [dict(name_sha256=k, role=role, expected_sha256=expected, baseline_passed=passed,
++                       candidate_passed=None) for k, (role, expected, passed) in sorted(criteria.items())]
++        return dict(issue_sha256=self.issue_sha256, script_sha256=script_sha, patch_sha256=None,
++                    contract_sha256=digest([self.issue_sha256, criteria]), criteria=checks, checks=len(checks),
++                    baseline_failures=sum(not c["baseline_passed"] for c in checks), preserved=0,
++                    **{role: sum(c["role"] == role for c in checks) for role in ROLES},
++                    weakening=bool(valid and changes), risks=sorted(changes) if valid else [],
++                    observed="pending", review="none")
++
++    def assess(self, baseline: dict, candidate: dict, contract: dict, kind: str, fingerprint: str,
++               verified: bool, patch: str) -> dict:
++        """返回基线 baseline 与同脚本 candidate 的对照摘要，保留原 contract 不变。
++
++        kind 是公开入口类型，fingerprint 绑定选定 patch，verified 表示宿主已核对复验通过。
++        同补丁改脚本后由失败转为通过仅作风险提示，不能据此断定模型刻意削弱了验收。
++        """
++        current = {digest(k): pair for k, pair in candidate.get("observations", {}).items()}
++        checks = []
++        for check in contract["criteria"]:
++            pair = current.get(check["name_sha256"])
++            ok = None if not pair else (digest(pair["actual"]) == digest(pair["expected"]) == check["expected_sha256"]
++                                        and pair.get("role", check["role"]) == check["role"])
++            checks.append(dict(check, candidate_passed=ok))
++        preserved = sum(c["baseline_passed"] and c["candidate_passed"] is True for c in checks)
++        risks = set(contract["risks"])
++        if kind == "self":
++            before, after = set(baseline.get("entries", [])), set(candidate.get("entries", []))
++            observed = "matched" if before & after else "changed" if before and after else "unobserved"
++            if observed != "matched":
++                risks.add("entry_" + observed)
++        else:
++            observed = "matched" if verified else "pending"
++        script = contract["script_sha256"]
++        if verified and fingerprint in self.failed_scripts and self.failed_scripts[fingerprint] != script:
++            risks.add("weaker_check")
++        if candidate["status"] == "failed":
++            self.failed_scripts[fingerprint] = script
++        # 布尔汇总可能遮蔽真实结果。跨多个改动块时，多个同向断言也不能证明保持了既有行为。
++        if verified and current and all(type(pair["expected"]) is bool for pair in current.values()):
++            risks.add("coarse_result")
++        # 只有“没有错误”一类空结果时，也值得再检查一条原本会报错的反例。
++        empty = any(p["expected"] in ("", [], {}, None) for p in current.values())
++        if verified and not preserved and (kind in {"http", "admin"} or patch.count("\n@@ ") > 1
++                                           or len(current) > 1 or empty):
++            risks.add("missing_control")
++        return dict(contract, criteria=checks, patch_sha256=fingerprint, preserved=preserved,
++                    observed=observed, risks=sorted(risks), weakening=bool(risks & _WEAKENING))
++
++    def review(self, summary: dict, comparison: dict, page_hint: str | None = None) -> str | None:
++        """更新已验证的 summary 复查状态，结合本补丁 comparison 与可选页面提示 page_hint 返回一次建议。"""
++        patch = summary["patch_sha256"]
++        conditions = {(c["name_sha256"], c["role"], c["expected_sha256"]) for c in summary["criteria"]}
++        matching = comparison.get("patch_sha256") == patch and comparison.get("status") in {"passed", "fixed"}
++        if self.requested is not None:
++            original, prior = self.requested
++            test = (comparison.get("runner"), comparison.get("selector"))
++            added = prior < conditions or matching and test == self.recommended
++            summary["review"] = "supplemented" if original == patch and added else "limited"
++            return None
++        if comparison.get("status") in {"regression", "inconclusive"}:
++            return None  # 公开对照的风险沿用原处理路径，避免另一条建议干扰。
++        if matching and self.recommended == (comparison.get("runner"), comparison.get("selector")):
++            summary["review"] = "supplemented"
++            return None
++        if not summary["risks"] and not page_hint:
++            return None
++        self.requested = patch, conditions
++        summary["review"] = "requested"
++        if summary["weakening"]:
++            hint = "重登记后验收条件变化。核对原预期，补上被省略的行为或说明原用例为何有误。"
++        elif page_hint:
++            hint = page_hint
++        elif summary["observed"] in {"unobserved", "changed"}:
++            hint = "未观察到两次自测调用同一仓库入口。请核对公开入口及实际结果。"
++        elif "coarse_result" in summary["risks"]:
++            hint = "自测只给出真假值。请核对具体返回值，并检查一个容易混淆的反例。"
++        else:
++            hint = "自测未覆盖已有行为。请核对一条与改动共用入口且应保持不变的场景。"
++        if self.recommended:
++            hint += " 可对照相关公开测试 " + " ".join(("harness-compare", *self.recommended)) + "。"
++        return hint + " 若无需追加验证，直接说明证据边界。"
+diff --git a/src/agent_harness/evaluation/behavior_observer.py b/src/agent_harness/evaluation/behavior_observer.py
+new file mode 100644
+--- /dev/null
++++ b/src/agent_harness/evaluation/behavior_observer.py
+@@ -0,0 +1,40 @@
++"""在复现容器内观察自选脚本直接调用的仓库入口。仅输出不可逆摘要，不采集参数与返回值。"""
++
++import hashlib
++import json
++import os
++import runpy
++import sys
++
++
++def observe(script):
++    """运行挂载的 script 并透传其退出状态，无返回值。始终恢复观察器，不加载宿主依赖。"""
++    # 同一入口重复调用只记录一次。仅记录用例直接调用的代码，不把导入时的模块初始化算作行为。
++    entries = set()
++
++    def profile(frame, event, value):
++        """从 frame 的调用事件 event 提取仓库文件和函数身份；忽略 value，返回 None。"""
++        if event != "call" or len(entries) >= 32:
++            return
++        code, parent = frame.f_code, frame.f_back
++        if (not parent or parent.f_code.co_filename != script or
++                not code.co_filename.startswith("/testbed/") or code.co_name.startswith("<")):
++            return
++        # 不带行号，函数上方增删代码不改变身份。保留被显式调用的构造方法和运算符。
++        symbol = getattr(code, "co_qualname", code.co_name)
++        entries.add(hashlib.sha256((code.co_filename + "\0" + symbol).encode()).hexdigest())
++
++    argv, path, previous = sys.argv, sys.path[:], sys.getprofile()
++    sys.argv = [script]
++    sys.path[0] = os.path.dirname(script)
++    sys.setprofile(profile)
++    try:
++        runpy.run_path(script, run_name="__main__")
++    finally:
++        sys.setprofile(previous)
++        sys.argv, sys.path[:] = argv, path
++        print("HARNESS_BEHAVIOR_TRACE", json.dumps(sorted(entries)))
++
++
++if __name__ == "__main__":
++    observe(sys.argv[1])
+diff --git a/src/agent_harness/evaluation/repository.py b/src/agent_harness/evaluation/repository.py
+--- a/src/agent_harness/evaluation/repository.py
++++ b/src/agent_harness/evaluation/repository.py
+@@ -507,6 +507,13 @@
+             patch = await self.environment.patch(self.workspace, self.delivery.folder / "selected.patch",
+                                                  self.delivery.selected, deadline=self.run_deadline)
+             progress.entry = self.delivery.final(patch)["status"]
++            behavior = fact.get("behavior", {})
++            if progress.entry == "verified" and not risk and behavior.get("review") == "requested":
++                # 工具结果已经包含一次建议。有余量时给下一轮选择追加证据的机会；不再用同一建议阻止答复。
++                if fact.pop("coverage_review", None) and not budget.reserve:
++                    progress.candidate, progress.phase = "source", "verify"
++                    return None
++                behavior["review"] = "limited"
+             if progress.entry == "verified" and not (risk or fact.get("coverage_review") or fact.get("next_action")):
+                 progress.verified_sha = fact["patch_sha256"]
+                 progress.candidate = "source"
+@@ -575,6 +582,11 @@
+                 comparison = checked.get("comparison") or {}
+                 if comparison.get("status") in {"regression", "inconclusive"}:
+                     return comparison.get("next_action") or "公开测试对照未排除回归。"
++                if checked.get("behavior", {}).get("review") == "requested":
++                    # 选择直接说明限制也是终态。这里只消费软建议，不能解除上方已知回归或摘要不一致。
++                    self.delivery.fact["behavior"]["review"] = "limited"
++                    self.delivery.fact.pop("coverage_review", None)
++                    return None
+                 return checked.get("coverage_review")
+         if self.delivery.fact.get("baseline", {}).get("status") == "failed":
+             return "基线已复现。用 harness-deliver 选择改动文件并复验；若已复验仍失败，请检查返回的实际值。"
+@@ -746,10 +758,17 @@
+             error = comparison["next_action"] if comparison["status"] in {"regression", "inconclusive"} else None
+         else:
+             raise ValueError("harness-reproduce 接受一个相对脚本路径，harness-compare 需要运行器、单个公开测试及源码路径。")
++        snapshot = deepcopy(fact)
++        if "behavior" in snapshot:
++            # 完整逐项摘要保存在最终证据中。工具投影只带短计数，避免模型多轮重复读取摘要串。
++            for key in ("criteria", "issue_sha256", "script_sha256", "patch_sha256", "contract_sha256"):
++                snapshot["behavior"].pop(key, None)
++            for stage in ("baseline", "candidate"):
++                snapshot.get(stage, {}).pop("entries", None)
+         if error:
+             code = "comparison_error" if action == "harness-compare" else "reproduction_error"
+-            return {**tool_error(code, error), "data": deepcopy(fact)}
+-        return {"ok": True, "data": deepcopy(fact), "error": None, "truncated": False, "artifact_refs": []}
++            return {**tool_error(code, error), "data": snapshot}
++        return {"ok": True, "data": snapshot, "error": None, "truncated": False, "artifact_refs": []}
+ 
+     async def invoke(self, name: str, arguments_json: str, call: ToolInvocation) -> dict:
+         """在 call 固定的日志与期限内执行 name，回传工具回执；容器故障不会回退宿主命令。"""
+diff --git a/src/agent_harness/evaluation/reproduction.py b/src/agent_harness/evaluation/reproduction.py
+--- a/src/agent_harness/evaluation/reproduction.py
++++ b/src/agent_harness/evaluation/reproduction.py
+@@ -7,6 +7,7 @@
+ import re
+ import subprocess
+ 
++from agent_harness.evaluation.behavior import BehaviorReview, ROLES, digest, related_test, self_entries
+ from agent_harness.evaluation.public_comparison import classify, public_observation, test_command
+ 
+ 
+@@ -20,8 +21,9 @@
+ 
+ GUIDE = (
+     "仓库工具统一使用根目录相对路径，run_command 的 cwd 为 .。\n"
+-    "1. 用 write_file 写独立脚本 harness-repro.py，调用 issue 的实际入口。页面用测试客户端请求真实路由，"
+-    "命令行用实际命令，覆盖相关状态，保留设置错误的 traceback。"
++    "1. 从公开需求和原有行为确定验收条件，用 write_file 写 harness-repro.py，"
++    "从真实入口（页面请求、命令或公开调用）取具体结果。每项可另标 role，"
++    "正例 positive、反例 negative、保持原行为 regression。保留设置错误的 traceback。"
+     + OBSERVATION_EXAMPLE +
+     '\n2. argv=["harness-reproduce","harness-repro.py"] 在干净基线复现。脚本变化后重新登记。'
+     '\n3. 改源码后若已有公开测试失败，用 argv=["harness-compare","pytest","tests/test_x.py::test_name","源码相对路径",...]'
+@@ -119,15 +121,26 @@
+     if len(rows) != 1:
+         return {**fact, "reason": "observation_count", "next_action": "只输出一行 HARNESS_OBSERVATIONS。"
+                 + OBSERVATION_EXAMPLE}
++    def distinct(pairs):
++        """从 JSON 对象的 pairs 返回不重复的字典，拒绝后写条件静默覆盖前一项。"""
++        unique = dict(pairs)
++        if len(unique) != len(pairs):
++            raise ValueError("观察条件重复")
++        return unique
++
+     try:
+-        values = json.loads(rows[0])
++        values = json.loads(rows[0], object_pairs_hook=distinct)
++        digest(values)  # 同时排除非有限数值，避免冻结无法稳定比较的条件。
+     except (ValueError, RecursionError):
+         return {**fact, "reason": "observation_json", "next_action": "观察值必须是有效 JSON。" + OBSERVATION_EXAMPLE}
+     if not isinstance(values, dict) or not values or any(
+-        not name.strip() or not isinstance(pair, dict) or set(pair) != {"actual", "expected"} for name, pair in values.items()
++        not name.strip() or not isinstance(pair, dict)
++        or set(pair) - {"role"} != {"actual", "expected"} or pair.get("role", "positive") not in ROLES
++        for name, pair in values.items()
+     ):
+-        return {**fact, "reason": "observation_shape", "next_action": "每项观察均需 actual 和 expected。" + OBSERVATION_EXAMPLE}
+-    passed = all(pair["actual"] == pair["expected"] for pair in values.values())
++        return {**fact, "reason": "observation_shape",
++                "next_action": "每项需 actual 和 expected，可选 role 为 positive、negative 或 regression。" + OBSERVATION_EXAMPLE}
++    passed = all(digest(pair["actual"]) == digest(pair["expected"]) for pair in values.values())
+     if code != int(not passed):
+         return {**fact, "reason": "observation_exit", "next_action": "结果符合预期时退出 0，否则退出 1。" + OBSERVATION_EXAMPLE}
+     fact.update(status="passed" if passed else "failed", observations=values)
+@@ -173,11 +186,9 @@
+         (folder / "repro.py").write_bytes(script)
+         sources.append((folder / "repro.py", "/probe/repro.py"))
+         args = [kind, target]
+-        if kind != "self":
+-            sources.append((Path(__file__).with_name("entry_observer.py"), "/probe/observe.py"))
+-            shell += 'exec python /probe/observe.py /probe/repro.py "$2" "$3"'
+-        else:
+-            shell += "exec python /probe/repro.py"
++        observer = "behavior_observer.py" if kind == "self" else "entry_observer.py"
++        sources.append((Path(__file__).with_name(observer), "/probe/observe.py"))
++        shell += 'exec python /probe/observe.py /probe/repro.py "$2" "$3"'
+     for source, mountpoint in sources:
+         mounts.extend(["--mount", f"type=bind,source={source.resolve()},target={mountpoint},readonly"])
+     result = await environment.container(["-c", shell, "repro", environment.record["base_commit"], *args], mounts, seconds)
+@@ -188,8 +199,13 @@
+         if fact["status"] == "unknown":
+             fact["output"] = output[-600:]
+     else:
+-        fact = {**observation(result, output), "script_sha256": digest_bytes(script), "command": "python /probe/repro.py"}
+-        if kind != "self":
++        # 自选观察器产生的摘要只在宿主比对，避免在工具日志中重复完整摘要列表。
++        visible = output if kind != "self" else "\n".join(
++            line for line in output.splitlines() if not line.startswith("HARNESS_BEHAVIOR_TRACE "))
++        fact = {**observation(result, visible), "script_sha256": digest_bytes(script), "command": "python /probe/repro.py"}
++        if kind == "self":
++            fact["entries"] = self_entries(output)
++        else:
+             fact["observed_entries"] = matching_entries(output, kind, target)
+     fact["patch_sha256"] = digest_bytes(patch.encode())
+     (folder / "result.json").write_text(json.dumps(fact, ensure_ascii=False, indent=2), encoding="utf-8")
+@@ -214,6 +230,8 @@
+         self.baseline_reuses = 0  # 同一试次内复用有效基线的次数。
+         self.recoveries: list[dict] = []  # 已完成清理并恢复工作树的命令中断。
+         self.comparisons: dict[tuple[str, str, str], dict] = {}  # 按补丁指纹、运行器和公开测试隔离对照。
++        self.behavior = BehaviorReview(issue)  # 此试次独享的公开行为验收条件、弱化检查和复核额度。
++        self.contract: dict = {}  # 当前脚本的原始验收摘要，候选复验只生成新副本。
+ 
+     async def register(self, seconds: float, path: str | None = None) -> dict:
+         """按秒数 seconds 读取根目录相对路径 path 的脚本并返回基线。None 使用默认文件，非法路径抛 ValueError。"""
+@@ -231,7 +249,7 @@
+             self.baseline_reuses += 1
+             return self.fact
+         self.attempt += 1
+-        self.fact, self.selected, self.script = {}, (), script
++        self.fact, self.selected, self.script, self.contract = {}, (), script, {}
+         baseline = await replay(self.environment, self.script, "", self.folder / f"{self.attempt}-baseline", seconds,
+                                 self.requirement)
+         self.fact = {"baseline": baseline, "status": "unverified", "entry_kind": self.requirement[0]}
+@@ -241,6 +259,8 @@
+             self.fact["next_action"] = self.entry_guidance()
+         elif baseline["status"] == "passed":
+             self.fact["next_action"] = "未修改的基线已经通过，请核对触发条件和业务预期，调整脚本后重新登记。"
++        self.contract = self.behavior.register(baseline, digest_bytes(script), "next_action" not in self.fact)
++        self.fact["behavior"] = self.contract
+         return self.fact
+ 
+     def entry_guidance(self) -> str:
+@@ -283,6 +303,7 @@
+             return self.fact
+         self.fact.pop("candidate", None)
+         self.fact.pop("coverage_review", None)
++        self.fact["behavior"] = self.contract  # 先取消旧候选的验收结果，回放超时时也不会留下陈旧证明。
+         self._bind_comparison(fingerprint)
+         self.fact.update(status="unverified", selected=list(self.selected), omitted=sorted(set(paths) - set(names)),
+                          patch_sha256=fingerprint, patch_bytes=len(patch.encode()), preview=patch[:2400])
+@@ -290,7 +311,9 @@
+                                  self.requirement)
+         base = self.fact["baseline"].get("observations", {})
+         current = candidate.get("observations", {})
+-        same = base.keys() == current.keys() and all(base[k]["expected"] == current[k]["expected"] for k in base)
++        same = bool(base) and base.keys() == current.keys() and all(
++            digest(base[k]["expected"]) == digest(current[k]["expected"])
++            and base[k].get("role") == current[k].get("role") for k in base)
+         if self.requirement[0] != "self":
+             # 同一脚本可能随补丁切换分支；至少应再次经过原来观察到的路由或可执行文件。
+             def identity(row):
+@@ -299,18 +322,35 @@
+ 
+             seen = {identity(row) for row in self.fact["baseline"]["observed_entries"]}
+             same = same and bool(seen) and seen.issubset({identity(row) for row in candidate["observed_entries"]})
+-        self.fact.update(candidate=candidate, status="verified" if same and candidate["status"] == "passed" else "unverified")
+-        self.fact["coverage_review"] = coverage_review(self.requirement[0], candidate) if self.fact["status"] == "verified" else None
++        verified = same and candidate["status"] == "passed"
++        summary = self.behavior.assess(self.fact["baseline"], candidate, self.contract, self.requirement[0],
++                                       fingerprint, verified, patch)
++        self.fact.update(candidate=candidate, status="verified" if verified else "unverified", behavior=summary)
++        if verified:
++            page = coverage_review(self.requirement[0], candidate)
++            comparison = self.fact.get("comparison", {})
++            if (summary["risks"] or page) and self.behavior.requested is None and comparison.get(
++                    "status") not in {"inconclusive", "regression"}:
++                self.behavior.recommended = await asyncio.to_thread(
++                    related_test, getattr(self.environment, "archive", None), self.environment.record["repo"],
++                    selected, patch, self.behavior.topic)
++                # 对照可能发生在选定补丁之前，按推荐结果重新选取同指纹的相关公开证据。
++                self._bind_comparison(fingerprint)
++                comparison = self.fact.get("comparison", {})
++            self.fact["coverage_review"] = self.behavior.review(summary, comparison, page)
+         return self.fact
+ 
+     def _bind_comparison(self, fingerprint: str) -> None:
+         """仅关联补丁 fingerprint 对应的对照，风险优先，避免另一个通过的公开用例掩盖回归。"""
+         self.fact.pop("comparison", None)
+-        for item in reversed(self.comparisons.values()):
+-            if item["patch_sha256"] == fingerprint:
+-                self.fact["comparison"] = item
+-                if item["status"] in {"regression", "inconclusive"}:
+-                    break
++        matches = (item for item in reversed(self.comparisons.values()) if item["patch_sha256"] == fingerprint)
++        # 同等风险优先看推荐的相关用例，再按最近一次结果；不能让旧的无关通过覆盖新的补充证据。
++        best = max(matches, default=None, key=lambda item: (
++            item["status"] == "regression", item["status"] == "inconclusive",
++            (item["runner"], item["selector"]) == self.behavior.recommended,
++        ))
++        if best is not None:
++            self.fact["comparison"] = best
+ 
+     async def compare(self, runner: str, selector: str, seconds: float, names: list[str]) -> dict:
+         """用总限额 seconds 秒对照 runner 的公开 selector，返回差异判定。
+@@ -345,6 +385,8 @@
+         self.comparisons[key] = result
+         if fingerprint == self.fact.get("patch_sha256"):
+             self._bind_comparison(fingerprint)
++            if self.fact.get("status") == "verified" and self.behavior.requested is not None:
++                self.fact["coverage_review"] = self.behavior.review(self.fact["behavior"], self.fact["comparison"])
+         (directory / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+         return result
+ 
+@@ -357,4 +399,7 @@
+         if not self.fact.get("patch_sha256") or fingerprint != self.fact["patch_sha256"]:
+             result["status"] = "candidate_changed" if "patch_sha256" in self.fact else "unverified"
+             result.pop("comparison", None)
++            result.pop("coverage_review", None)
++            if self.contract:
++                result["behavior"] = self.contract
+         return result
+diff --git a/tests/evaluation/test_behavior_review.py b/tests/evaluation/test_behavior_review.py
+new file mode 100644
+--- /dev/null
++++ b/tests/evaluation/test_behavior_review.py
+@@ -0,0 +1,202 @@
++"""合成仓库的行为复验。只使用本地脚本和容器替身，不运行模型、正式任务或工作树命令。"""
++
++import asyncio
++import base64
++import io
++import json
++import sys
++import tarfile
++from unittest.mock import AsyncMock
++
++import pytest
++
++from agent_harness.evaluation.behavior import BehaviorReview, related_test, self_entries, terms
++from agent_harness.evaluation.behavior_observer import observe
++from agent_harness.evaluation.reproduction import digest_bytes, observation
++from agent_harness.runtime.progress import Progress, Remaining
++from tests.evaluation.test_public_comparison import PATCH, make_executor
++
++
++NODE = "tests/test_shapes.py::test_render_outline"  # 与模拟源码改动、公开需求均匹配的既有单测。
++CHANGE = PATCH.replace("src.py", "demo/shapes.py").replace("+new", "+render_outline()")  # 待选的模拟源码。
++TRACE = "\nHARNESS_BEHAVIOR_TRACE " + json.dumps(["e" * 64])  # 容器观测到同一仓库调用的稳定指纹。
++
++
++def fixture_archive(path, files):
++    """将字典 files 的模拟公开源码打包在临时 path，返回只供静态读取的 tar 路径。"""
++    with tarfile.open(path, "w") as archive:
++        for name, source in files.items():
++            member = tarfile.TarInfo(name)
++            content = source.encode()
++            member.size = len(content)
++            archive.addfile(member, io.BytesIO(content))
++    return path
++
++
++def checks(actual):
++    """以布尔值 actual 生成同一条件的假容器回执文本，附自选入口摘要。"""
++    return "HARNESS_OBSERVATIONS " + json.dumps({"case": {"actual": actual, "expected": True}}) + TRACE
++
++
++def configure(tmp_path, *, passed=True):
++    """返回 tmp_path 下的工具执行器和替身，passed 控制候选复验是否通过，基线始终复现。"""
++    executor, env = make_executor(tmp_path)
++    env.archive = fixture_archive(tmp_path / "source.tar", {
++        "tests/test_shapes.py": "def test_render_outline(): pass\ndef test_other(): pass\n",
++        "tests/test_other.py": "def test_render_outline(): pass\n",
++    })
++    env.patch = AsyncMock(return_value=CHANGE)
++    env.container = AsyncMock(side_effect=[{"exit_code": 1}, {"exit_code": int(not passed)}])
++    env.full_stdout.side_effect = [base64.b64encode(b"script"), checks(False), checks(passed)]
++    return executor, env
++
++
++def test_observer_records_calls_without_payload(tmp_path, capsys):
++    """在 tmp_path 运行模拟仓库入口，借 capsys 验证同一调用去重、异常退出透传且不导出参数，无返回值。"""
++    script = tmp_path / "demo.py"
++    script.write_text("exec(compile('def draw(value): return value', '/testbed/demo.py', 'exec'))\n"
++                      "draw('SENSITIVE')\ndraw('again')\nraise SystemExit(1)\n", encoding="utf8")
++    previous = sys.getprofile(), sys.argv[:], sys.path[:]
++    with pytest.raises(SystemExit) as stopped:
++        observe(str(script))
++    assert stopped.value.code == 1
++    assert previous == (sys.getprofile(), sys.argv, sys.path)
++    stdout = capsys.readouterr().out
++    assert len(self_entries(stdout)) == 1 and "SENSITIVE" not in stdout and "draw" not in stdout
++    assert not self_entries(stdout + stdout)
++    assert not self_entries('HARNESS_BEHAVIOR_TRACE ["arbitrary"]')
++
++
++@pytest.mark.parametrize("invalid", [
++    '{"a":{"actual":true,"expected":1}}',
++    '{"a":{"actual":true,"expected":true,"role":"invented"}}',
++    '{"a":{"actual":true,"expected":true},"a":{"actual":false,"expected":false}}',
++    '{"a":{"actual":Infinity,"expected":Infinity}}',
++])
++def test_ambiguous_observations(invalid):
++    """用字符串 invalid 模拟成功退出，歧义、重复和无效条件均不可视为通过，无返回值。"""
++    assert observation({"exit_code": 0}, "HARNESS_OBSERVATIONS " + invalid)["status"] == "error"
++
++
++def test_frozen_roles_and_redaction():
++    """检查正例、反例、已有行为的逐项证据和同入口证明，确保摘要无明文；无参数及返回值。"""
++    review = BehaviorReview("SENSITIVE issue")
++    raw = {
++        "SENSITIVE goal": {"actual": "old", "expected": "SENSITIVE new", "role": "positive"},
++        "invalid input": {"actual": False, "expected": False, "role": "negative"},
++        "existing": {"actual": ["ok"], "expected": ["ok"]},
++    }
++    baseline = observation({"exit_code": 1}, "HARNESS_OBSERVATIONS " + json.dumps(raw))
++    raw["SENSITIVE goal"]["actual"] = "SENSITIVE new"
++    green = observation({"exit_code": 0}, "HARNESS_OBSERVATIONS " + json.dumps(raw))
++    baseline["entries"] = green["entries"] = ["a" * 64]
++    initial = review.register(baseline, "1" * 64, True)
++    result = review.assess(baseline, green, initial, "self", "2" * 64, True, CHANGE)
++    assert result["positive"] == result["negative"] == result["regression"] == 1
++    assert (result["baseline_failures"], result["preserved"], result["checks"]) == (1, 2, 3)
++    assert result["observed"] == "matched" and not result["risks"]
++    assert review.review(result, {}) is None and result["review"] == "none"
++    assert all(c["candidate_passed"] is True for c in result["criteria"])
++    assert all(c["candidate_passed"] is None for c in initial["criteria"])
++    assert "SENSITIVE" not in json.dumps(result)
++    green["entries"] = ["b" * 64]
++    changed = review.assess(baseline, green, initial, "self", "3" * 64, True, CHANGE)
++    assert changed["observed"] == "changed" and "entry_changed" in changed["risks"]
++
++
++def test_changed_contract_survives_invalid_attempt():
++    """核对无效登记不能洗掉历史，删除条件、改期望和同补丁改脚本转绿均需留痕；无参数及返回值。"""
++    review = BehaviorReview("")
++    initial = {"observations": {"x": {"actual": 1, "expected": 2}, "y": {"actual": 2, "expected": 2}}}
++    old = review.register(initial, "one", True)
++    review.assess(initial, dict(initial, status="failed"), old, "self", "patch", False, CHANGE)
++    review.register({"status": "error"}, "invalid", False)
++    amended = {"observations": {"x": {"actual": 1, "expected": 3}}}
++    new = review.register(amended, "two", True)
++    green = {"observations": {"x": {"actual": 3, "expected": 3}}, "status": "passed"}
++    result = review.assess(amended, green, new, "self", "patch", True, CHANGE)
++    assert result["weakening"] and old["contract_sha256"] != result["contract_sha256"]
++    assert set(result["risks"]) >= {"criteria_removed", "expectation_changed", "weaker_check"}
++    assert review.review(result, {}) and result["review"] == "requested"
++    assert review.review(result, {}) is None and result["review"] == "limited"
++    # 完全相同条件但脚本重写，也可能把精确断言放宽成只检查前缀。
++    fixed = review.register(initial, "three", True)
++    redone = review.assess(initial, dict(initial, status="passed"), fixed, "self", "patch", True, CHANGE)
++    assert "weaker_check" in redone["risks"]
++    other = review.assess(initial, dict(initial, status="passed"), fixed, "self", "other", True, CHANGE)
++    assert "weaker_check" not in other["risks"]
++
++
++def test_select_public_node_without_execution(tmp_path):
++    """在 tmp_path 的静态源码中仅选相关且未改动的单条测试，覆盖两类运行器；无返回值。"""
++    path = fixture_archive(tmp_path / "source.tar", {
++        "tests/test_shapes.py": "raise RuntimeError()\ndef test_render_outline(): pass\ndef test_unrelated(): pass",
++        "tests/other/test_different.py": "def test_render_outline(): pass",
++        "../test_shapes.py": "def test_render_outline(): pass",
++    })
++    topic = terms("render outline")
++    assert related_test(path, "demo/project", ("demo/shapes.py",), CHANGE, topic) == ("pytest", NODE)
++    assert related_test(path, "demo/project", ("demo/shapes.py", "tests/test_shapes.py"), CHANGE, topic) is None
++    django = fixture_archive(tmp_path / "django.tar", {
++        "tests/forms/test_shapes.py": "class ShapeTests:\n    def test_render_outline(self): pass",
++    })
++    node = related_test(django, "django/django", ("django/forms/shapes.py",), CHANGE, topic)
++    assert node == ("django", "forms.test_shapes.ShapeTests.test_render_outline")
++    assert related_test(tmp_path / "missing", "demo/project", ("demo/shapes.py",), CHANGE, topic) is None
++
++
++@pytest.mark.parametrize("tools", [0, 4, 12])
++def test_review_once_and_keep_budget(tmp_path, tools):
++    """模拟 tmp_path 内仓库执行器，按剩余 tools 验证建议只发一次、软预留不延误收尾；无返回值。"""
++    executor, env = configure(tmp_path)
++    progress = Progress()
++    budget = Remaining(tools, 5, 300, None, 40, 1200)
++
++    async def exercise():
++        """从基线到工具结果、进度检查和最终补丁核验全程走公开方法，无参数和返回值。"""
++        result = await executor.execute("run_command", json.dumps({"argv": ["harness-deliver", "demo/shapes.py"]}))
++        detail = result["data"]
++        assert result["ok"] and detail["behavior"]["review"] == "requested"
++        assert "criteria" not in detail["behavior"] and NODE in detail["coverage_review"]
++        assert all("behavior_observer.py" in str(call.args[1]) for call in env.container.await_args_list)
++        await executor.progress_feedback(progress, budget)
++        if tools > 4:
++            assert progress.verified_sha is None
++            await executor.progress_feedback(progress, budget)
++        assert progress.verified_sha == digest_bytes(CHANGE.encode())
++        assert await executor.delivery_feedback(expected_sha=progress.verified_sha) is None
++        assert executor.delivery.final(CHANGE)["behavior"]["review"] == "limited"
++        assert detail["behavior"]["review"] == "requested"
++        altered = executor.delivery.final(CHANGE.replace("render_outline", "other"))
++        assert altered["status"] == "candidate_changed" and altered["behavior"]["patch_sha256"] is None
++        assert env.container.await_count == 2
++
++    asyncio.run(exercise())
++
++
++def test_supplement_requires_related_current_comparison(tmp_path):
++    """在 tmp_path 对照选定补丁，不相关测试不能标为补证，已有回归不能被其他成功掩盖，无返回值。"""
++    executor, env = configure(tmp_path)
++    delivery = executor.delivery
++
++    async def exercise():
++        """在同一试次依次通过无关公开测试、目标测试并引入另一回归，无参数和返回值。"""
++        await delivery.candidate(["demo/shapes.py"], 30)
++        other = NODE.replace("outline", "other")
++        broken = NODE.replace("outline", "broken")
++        for selector in (other, NODE, broken, NODE):
++            passed = f"{selector} PASSED [100%]\n"
++            fail = (f"{selector} FAILED [100%]\nE       assert 0 == 1\n"
++                    f"tests/test_shapes.py:19: AssertionError\nFAILED {selector} - assertion\n")
++            failed = selector == broken
++            env.full_stdout.side_effect = [passed, fail if failed else passed]
++            env.container = AsyncMock(side_effect=[{"exit_code": 0}, {"exit_code": int(failed)}])
++            await delivery.compare("pytest", selector, 30, [])
++            if selector == other:
++                assert delivery.fact["behavior"]["review"] == "limited"
++            elif selector == NODE and not delivery.fact["comparison"]["status"] == "regression":
++                assert delivery.fact["behavior"]["review"] == "supplemented"
++        assert delivery.fact["comparison"]["status"] == "regression"
++        assert await executor.delivery_feedback()
++
++    asyncio.run(exercise())

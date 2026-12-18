@@ -45,9 +45,10 @@ class CompressionEditingModel:
                 "open_issues": [], "next_steps": ["继续修改app.py，交由宿主重新测试"],
             }, ensure_ascii=False)
         else:
+            # 进度反馈也追加在消息尾部，不能把宿主额度提示当成下一轮用户任务。
             users = [(index, message) for index, message in enumerate(messages)
                      if message.get("role") == "user"
-                     and not message.get("content", "").startswith(("[历史工作摘要", "以下是本次运行固定"))]
+                     and not message.get("content", "").startswith(("[历史工作摘要", "以下是本次运行固定", "剩余工具 "))]
             start, current = users[-1]
             prompt = current["content"]
             tail = messages[start + 1:]
@@ -70,6 +71,12 @@ class CompressionEditingModel:
                     }, ensure_ascii=False))]
                 content = "" if calls else "已通过真实工具回读 MIDDLE_EVIDENCE，并修改 app.py。测试以宿主结果为准。"
             else:
+                # 收到宿主的预算或重复提醒后结束探索，保留真实写入和摘要验收，避免机械重读耗尽追加轮次。
+                if step <= 5 and any(
+                    item.get("role") == "user" and item.get("content", "").startswith("剩余工具 ")
+                    for item in tail
+                ):
+                    step = 6
                 if step <= 5:
                     calls = [ToolCall("ce-" + str(step), "read_file", '{"path":"small.txt"}')]
                 elif step == 6:

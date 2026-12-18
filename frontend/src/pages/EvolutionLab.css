@@ -1,0 +1,344 @@
+/* 沿用工作台两套主题。题集并排便于识别数据边界，开发记录按真实代次纵向排列。 */
+.evolution {
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+  font-variant-numeric: tabular-nums;
+}
+.lab .evolution .lab-panel > h2:first-child {
+  margin-top: 0;
+}
+.lab .evolution .lab-panel > .lab-row:first-child {
+  margin-top: 0;
+}
+.lab .evolution .lab-panel > .lab-row:last-child {
+  margin-bottom: 0;
+}
+.evolution .evo-source {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.evolution .evo-peers {
+  margin: 14px 0;
+}
+.evolution .evo-peers summary {
+  cursor: pointer;
+}
+.evolution .evo-peers > div {
+  display: grid;
+  gap: 6px;
+  margin-block: 10px;
+  max-height: 230px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.evolution .evo-peers label {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.evolution .evo-peers small {
+  color: var(--muted);
+}
+.evolution .evo-source select {
+  flex: 1 1 260px;
+}
+.evolution :is(.evo-muted, .evo-metrics, .evo-splits p, .evo-splits small, dt) {
+  font-size: 13px;
+  color: var(--muted);
+}
+.evolution .evo-muted {
+  margin: 12px 0 0;
+}
+.evolution .evo-splits {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin: 14px 0;
+}
+.evolution .evo-splits section {
+  padding: 14px 18px;
+  border-radius: 11px;
+  background: var(--raised);
+  max-height: 260px;
+  overflow: auto;
+}
+.evolution .evo-splits p {
+  margin: 4px 0;
+}
+.lab .evolution .evo-splits label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  margin-block: 10px 0;
+}
+.evolution .evo-splits small {
+  font-size: 12px;
+}
+.lab .evolution .evo-settings {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.lab .evolution .evo-settings label {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 5px;
+  min-width: 0;
+}
+.lab .evolution .evo-settings :is(input, select) {
+  width: 100%;
+}
+.lab .evolution form > h3 {
+  margin-top: 21px;
+}
+.evolution textarea {
+  margin-top: 10px;
+}
+.evo-budget {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  margin: 12px 0;
+}
+.evo-budget dd {
+  margin: 3px 0 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.evo-consent {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px 24px;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.evo-consent label {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: baseline;
+  gap: 9px;
+  flex: 1 1 300px;
+  font-size: 13px;
+}
+.evo-line {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.evo-round {
+  padding: 0 0 16px 23px;
+  position: relative;
+  border-left: 1px solid var(--line);
+  margin-left: 9px;
+  --stage-color: var(--muted);
+}
+.evo-round:last-child {
+  padding-bottom: 0;
+  border-color: transparent;
+}
+.evo-round.is-kept {
+  --stage-color: var(--success);
+}
+.evo-round.is-testing {
+  --stage-color: var(--accent);
+}
+.evo-mark {
+  position: absolute;
+  color: var(--stage-color);
+  background: var(--surface);
+  inset: 3px auto auto -9px;
+  font-size: 17px;
+  line-height: 1;
+}
+.evo-round strong {
+  font-size: 13px;
+  color: var(--stage-color);
+}
+.lab .evo-round .lab-row {
+  margin: 0 0 6px;
+}
+.lab .evo-round h3 {
+  font-size: 15px;
+}
+.evolution .evo-round p {
+  margin-block: 6px;
+}
+.evo-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 18px;
+}
+.evolution .evo-warn {
+  color: var(--warning);
+}
+.evolution .evo-good {
+  color: var(--success);
+}
+.evo-diff {
+  margin: 9px 0 0;
+}
+.evo-diff > div {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  gap: 6px;
+  margin: 6px 0;
+  align-items: baseline;
+}
+.evo-diff dd {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  font-size: 13px;
+}
+.evo-diff dd > * {
+  padding: 4px 10px;
+  border-radius: 4px;
+}
+.evo-diff del {
+  background: var(--raised);
+  color: var(--muted);
+}
+.evo-diff ins {
+  text-decoration: none;
+  background: var(--success-soft);
+  color: var(--success);
+}
+.evo-diff ins::before {
+  content: '+ ';
+}
+.evo-diff del::before {
+  content: '− ';
+}
+/* 模式按全部失败的占比绘图。展开代表轨迹时保留同一簇内的追溯入口。 */
+.evo-distribution {
+  margin-top: 6px;
+  padding: 4px 14px;
+  border-radius: 10px;
+  background: var(--raised);
+}
+.lab .evo-distribution .evo-cluster {
+  margin: 0;
+  padding: 4px 0;
+}
+.evo-cluster + .evo-cluster,
+.evo-trace + .evo-trace {
+  border-top: 1px solid var(--line);
+}
+.evo-pattern-heading {
+  display: inline-grid;
+  vertical-align: middle;
+  width: calc(100% - 18px);
+  grid-template-columns: minmax(0, 1fr) auto minmax(64px, 16%) 52px;
+  align-items: center;
+  gap: 4px 12px;
+}
+.evo-pattern-heading > :first-child,
+.evo-study-title > :first-child {
+  color: var(--text);
+}
+.evo-pattern-heading > :last-child {
+  text-align: right;
+}
+.evo-target {
+  color: var(--accent);
+}
+.evo-cluster-body {
+  padding-left: 16px;
+  max-height: 240px;
+  overflow: auto;
+  font-size: 13px;
+}
+.evo-trace {
+  padding: 6px 0;
+}
+.evo-trace b {
+  font-weight: 500;
+  color: var(--text);
+}
+/* 独立研究与普通任务分区，状态和离线标识折叠后仍然可见。 */
+.lab .evolution .evo-study {
+  padding-block: 12px;
+  margin-block: 16px;
+}
+.evo-study-title {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px 16px;
+  flex-wrap: wrap;
+  max-width: calc(100% - 18px);
+}
+.evo-study-title > :first-child {
+  font-size: 15px;
+}
+/* 研究说明可能包含长模型名和多条计分规则，单独换行并完整保留。 */
+.evo-study-note {
+  flex-basis: 100%;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+.evo-export {
+  display: flex;
+  gap: 14px;
+}
+.lab .evo-study h3 {
+  margin: 18px 0 8px;
+}
+.lab .evo-study .evo-decision {
+  margin: 8px 0;
+  font-size: 13px;
+}
+.lab .evo-study details .evo-muted {
+  margin: 0 0 8px;
+}
+.evo-study td[data-ok='true'] {
+  color: var(--success);
+}
+.evo-study td[data-ok='false'] {
+  color: var(--muted);
+}
+@container evaluation (max-width: 680px) {
+  .evo-pattern-heading {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .lab .evo-study :is(td, th) {
+    padding: 8px 10px;
+  }
+}
+@media (max-width: 920px) {
+  .lab .evolution .evo-settings {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 10px;
+  }
+}
+@media (max-width: 680px) {
+  .evolution .evo-splits {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .evolution .evo-splits section {
+    padding: 12px;
+  }
+  .evolution .evo-consent button {
+    width: 100%;
+  }
+  .evolution .evo-diff > div {
+    grid-template-columns: 1fr;
+    gap: 1px;
+  }
+  .evolution .evo-budget {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .evolution .evo-budget dd {
+    font-size: 13px;
+  }
+  .lab .evolution form label {
+    margin-block: 7px;
+  }
+}

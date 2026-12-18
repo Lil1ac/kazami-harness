@@ -6,8 +6,6 @@ from pathlib import Path
 import subprocess
 import sys
 from agent_harness.desktop.server import main as server_main
-from agent_harness.desktop.storage import PreferenceStore
-from agent_harness.model_selection import CustomProvider
 from agent_harness.providers.base import ModelResponse, ToolCall
 
 
@@ -53,12 +51,14 @@ def main() -> int:
     if (root / "crash-recovery-fixture").is_file():
         from tests.helpers.serve_crash_recovery_fixture import desktop_fixture
         return desktop_fixture(root)
-    store = PreferenceStore(root)
-    if not store.value.custom_providers:
-        # 正式后台从用户目录读取连接。测试使用免密回环定义和离线模型。
-        store.update(custom_providers={"custom-desktop": CustomProvider(
-            name="桌面测试", base_url="http://127.0.0.1/v1", default_model="fixture-model", auth="none",
-        )})
+    if "--config" not in sys.argv:
+        # 让离线验收像显式部署一样只登记回环连接，不触碰任何真实模型的凭据分区。
+        root.mkdir(parents=True, exist_ok=True)
+        profile = root / "fixture.toml"
+        profile.write_text('tools = ["read_file", "search_files", "write_file", "edit_file", "run_command"]\n'
+                           '[custom_providers.custom-desktop]\nname = "桌面测试"\n'
+                           'base_url = "http://127.0.0.1/v1"\ndefault_model = "fixture-model"\nauth = "none"\n', encoding="utf-8")
+        sys.argv.extend(["--config", str(profile)])
     project = root / "project"
     project.mkdir(parents=True, exist_ok=True)
     if not (project / ".git").exists():

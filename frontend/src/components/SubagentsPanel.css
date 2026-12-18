@@ -15,7 +15,7 @@
   align-items: flex-start;
   gap: 12px;
   width: 100%;
-  padding: 18px 4px;
+  padding: 16px 8px;
   background: none;
   border: 0;
   border-radius: 7px;
@@ -23,17 +23,17 @@
   color: var(--text);
   transition: background 0.14s;
 }
-.agent-open:hover {
-  background: var(--raised);
+@media (hover: hover) {
+  .agent-open:hover { background: var(--raised); }
 }
 .agent-avatar {
   display: grid;
   place-items: center;
-  flex: 0 0 32px;
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
-  background: var(--hover);
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  background: var(--raised);
   color: var(--muted);
   font-size: 15px;
 }
@@ -47,7 +47,7 @@
 }
 .agent-row-copy strong {
   display: block;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 550;
   line-height: 1.6;
   overflow-wrap: anywhere;

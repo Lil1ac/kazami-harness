@@ -63,7 +63,8 @@ class StreamAssembler:
         if choice.get("index", 0) != 0 or self.finished:
             raise ModelError("model_protocol_error", "模型流顺序无效，未执行本轮工具。")
         delta = choice.get("delta")
-        if not isinstance(delta, dict) or delta.get("role", "assistant") != "assistant":
+        # role 是增量字段，省略和 null 都表示沿用 assistant；显式返回其他角色仍应拒绝。
+        if not isinstance(delta, dict) or delta.get("role") not in (None, "assistant"):
             raise ModelError("model_protocol_error", "模型流内容无效，未执行本轮工具。")
         message = self.payload["choices"][0]["message"]
         for field, channel in (("content", "text"), ("reasoning_content", "reasoning")):

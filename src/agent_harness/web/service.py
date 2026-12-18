@@ -9,27 +9,32 @@ import re
 from pathlib import Path
 import subprocess
 import shlex
-from collections.abc import Callable
 from uuid import UUID, uuid4
 
 import httpx
 from pydantic import ValidationError
 
+from agent_harness.composition import freeze_manifest, resolve, tool_catalog
+from agent_harness.web.project_catalog import project_config
 from agent_harness.config import ConfigurationError, load_config, prepare_task
 from agent_harness.providers.base import ModelClient, ModelError
+from agent_harness.providers.usage import cache_counts
 from agent_harness.model_selection import valid_model_key
 from agent_harness.runtime.runner import CancellationState, RunContext, run_task, validate_auto_repair, validate_execution
+from agent_harness.runtime.control import ControlStore
 from agent_harness.execution.python import PythonExecutionError, prepare_python_execution, python_command
 from agent_harness.execution.processes import native_io_path
-from agent_harness.schemas import ContextAction, ContextCheck, ContextView, PlanningState, RunConfig, RunEvent, RunManifest, RunOrigin, RunResult, VerificationAttempt, VerifierSpec
-from agent_harness.projects import ProjectError, ProjectManager, ProjectPreset, ProjectReview, ProjectWorkspace
+from agent_harness.schemas import ContextAction, ContextCheck, ContextRead, ContextView, WorkScope, EarlierIssueAttempt, PlanningState, RunConfig, RunEvent, RunManifest, RunOrigin, RunResult, VerificationAttempt, VerificationResult, VerifierSpec
+from agent_harness.projects import ProjectError, ProjectPreset, ProjectReview, ProjectWorkspace
 from agent_harness.storage.runs import RunHistory, RunStore, StorageError
-from agent_harness.context.skill_library import SkillLibrary
+from agent_harness.context.scopes import SCOPE_TOOLS, ScopeHistory, scope_history
 from agent_harness.context.skill_runtime import recorded_skills
-from agent_harness.execution.local import LocalChangeStore
 from agent_harness.storage.snapshots import SnapshotError
 from agent_harness.storage.sessions import SessionError
 from agent_harness.work.planning import planning_from_history
+from agent_harness.work.tasks import TaskError
+from agent_harness.web.issues import attach_issue
+from agent_harness.issues.discovery import discover
 from agent_harness.work.exports import materialize_plan_export
 from agent_harness.subagents.service import read_child, report_page, SubagentError
 from agent_harness.subagents.reports import partial_report
@@ -37,11 +42,7 @@ from agent_harness.schemas import SubagentRecord
 from agent_harness.schemas import ProjectFileSnapshot
 from agent_harness.web.file_references import check_reference_budget
 from agent_harness.web.config import WebConfig
-from agent_harness.web.conversations import ConversationService
-from agent_harness.web.conversation_index import ConversationIndex
-from agent_harness.web.project_catalog import ProjectCatalog
-from agent_harness.web.folder_picker import FolderPicker
-from agent_harness.execution.scheduling import Coordinator, resources, host_limits
+from agent_harness.execution.scheduling import resources, host_limits
 from agent_harness.web.schemas import CreateRunRequest, EventPage, LifecycleStageView, RunView
 
 
@@ -83,6 +84,10 @@ def _phase(events: list[RunEvent]) -> str:
         "tool_result": "tool_result",
         "execution_completed": "execution_completed",
         "verification_started": "verification",
+        "issue_baseline_started": "verification",
+        "issue_baseline_result": "verification_result",
+        "issue_build_started": "verification",
+        "issue_build_result": "verification_result",
         "repair_started": "repair",
         "artifact_collection_started": "artifact_collection",
         "verification_result": "verification_result",
@@ -120,9 +125,29 @@ def _context_view(events: list[RunEvent]) -> ContextView | None:
     转为警告。只采用 context_prepared 之后的检查，避免无来源的统计被当作有效记录。
     """
     view = None
+    scopes = ScopeHistory()  # 和模型输入共用开闭规则，页面只消费任务树和结论。
+    requests: set[int] = set()  # 只数逻辑请求，不将连接重试计作新的模型生成。
+    cache: dict[int, tuple[int, int] | None] = {}  # 按模型轮次配对；未知用量不能作为未命中或零使用处理。
     for event in events:
         if event.type == "context_prepared":
             view = ContextView.model_validate(event.payload)
+            requests.clear()
+            cache.clear()
+        elif event.type == "run_started" and view is not None:
+            scopes = scope_history(event.payload["messages"])
+        elif event.type == "tool_result" and view is not None and event.payload.get("name") in {*SCOPE_TOOLS, "read_context"}:
+            receipt = event.payload["result"]
+            if not isinstance(receipt, dict) or type(receipt.get("ok")) is not bool:
+                raise ValueError("上下文工具回执格式无效")
+            if receipt.get("ok") is True:
+                data = receipt["data"]
+                if event.payload["name"] == "read_context":
+                    view.read_count += 1
+                    view.reads.append(ContextRead(seq=event.seq, reference=data["reference"],
+                                                  offset=data["offset"], next_offset=data["next_offset"]))
+                    view.reads = view.reads[-50:]
+                else:
+                    scopes.record(event.payload["name"], WorkScope.model_validate(data))
         elif event.type == "context_checked" and view is not None:
             view.last_check = ContextCheck.model_validate(event.payload)
         elif event.type in {"memory_prepared", "memory_selected", "memory_read", "memory_proposed"} and view is not None:
@@ -131,9 +156,21 @@ def _context_view(events: list[RunEvent]) -> ContextView | None:
             view.actions.append(ContextAction.model_validate(event.payload))
             view.actions = view.actions[-50:]
             view.action_count += 1
-        elif event.type == "model_request_started" and view is not None and event.payload.get("purpose") == "summary":
-            view.summary_calls += 1
+            view.offload_count += int(view.actions[-1].kind == "offload")
+            view.deduplicate_count += int(view.actions[-1].kind == "deduplicate")
+        elif event.type == "model_request_started" and view is not None:
+            if event.payload.get("purpose") == "summary":
+                view.summary_calls += 1
+            requests.add(event.payload["model_turn"])
+        elif event.type == "model_response" and view is not None:
+            turn = event.payload["model_turn"]
+            usage = event.payload.get("usage")
+            cache[turn] = cache_counts(usage) if isinstance(usage, dict) and turn not in cache else None
     if view is not None:
+        if requests and requests == cache.keys() and None not in cache.values():
+            view.prompt_cache_hit_tokens = sum(pair[0] for pair in cache.values() if pair is not None)
+            view.prompt_cache_miss_tokens = sum(pair[1] for pair in cache.values() if pair is not None)
+        view.scopes = [span.scope for span in scopes.spans.values()]
         view.skills, view.skill_resources = recorded_skills(events)
     return view
 
@@ -201,14 +238,23 @@ def _unfinished_result(history: RunHistory) -> RunResult:
                 status = "unknown"
             if cleanup_rank[status] > cleanup_rank[result.cleanup_status]:
                 result.cleanup_status = status
-        elif event.type == "verification_started":
+        elif event.type == "issue_baseline_result":
+            verifier_pending = False
+            result.issue_baseline = VerificationResult.model_validate(event.payload["verification"])
+            result.issue_baseline_run_id = result.run_id
+        elif event.type in {"verification_started", "issue_baseline_started", "issue_build_started"}:
             verifier_pending = True
-        elif event.type == "verification_result":
+        elif event.type in {"verification_result", "issue_build_result"}:
             verifier_pending = False
             verification = event.payload.get("verification")
             try:
                 attempt = VerificationAttempt.model_validate({"repair_attempt": event.payload["repair_attempt"], "result": verification})
-                result.verification_attempts.append(attempt)
+                if event.type == "issue_build_result":
+                    result.issue_build_attempts.append(EarlierIssueAttempt(
+                        run_id=result.run_id, repair_attempt=attempt.repair_attempt, result=attempt.result,
+                    ))
+                else:
+                    result.verification_attempts.append(attempt)
                 result.artifacts.extend(reference for reference in attempt.result.artifacts if reference not in result.artifacts)
             except (KeyError, ValidationError):
                 pass  # 损坏事件不补造检查结论，历史读取的警告仍由RunStore保留。
@@ -253,54 +299,39 @@ class WebRunManager:
         *,
         model_client: ModelClient | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
-        key_provider: Callable[[RunConfig], str] | None = None,
+        desktop=None,
     ) -> None:
         """固定宿主配置和 runs_root；可选 client/transport 仅供测试注入，None 用真实实现。
 
-        key_provider 为宿主凭据读取器，None 使用 CLI 环境变量；返回值只传 Runner。
+        desktop 提供原生选择器、凭据和通知；None 加载普通 Web 宿主。
         构造不创建运行或调用模型，返回 None；路径解析失败由服务启动层处理。
         """
         self.web_config = web_config  # 宿主工作区和验收器白名单。
+        self.worker = None  # 仅独立托管进程在启动时绑定，页面无权改变节点和镜像。
         self.run_config = run_config.model_copy(deep=True)  # 页面只能读取，不原地修改默认配置。
         self.runs_root = runs_root.resolve()  # 独立运行记录根目录。
-        from agent_harness.mcp.store import McpStore
-        self.mcp = McpStore(self.runs_root)  # 连接目录读取不启动任何服务。
-        self.skills = SkillLibrary(self.runs_root, self.run_config.skill_roots)  # 管理页和任务共用的本机目录。
-        self.mcp_credential_provider = None  # 桌面安装异步原生读取器；CLI/Web 使用环境引用。
-        self.catalog = ProjectCatalog(self.runs_root, web_config)  # 明确打开目录的持久登记，首轮与续轮共用。
-        self.folder_picker = FolderPicker()  # 独立原生选择器，读取页面不创建窗口。
+        self.plan = resolve(self.run_config, host="desktop" if desktop is not None else "web")  # 启动期冻结的宿主装配。
         self._model_client = model_client  # 离线注入；默认无客户端，共用 Runner 创建逻辑。
         self._transport = transport  # 可选 HTTP 测试传输，不在配置或响应序列化。
-        self._key_provider = key_provider  # 桌面凭据来自 Windows 凭据库，不进入运行配置。
+        self._key_provider = desktop.api_key if desktop is not None else None  # 桌面凭据来自 Windows 凭据库，不进入运行配置。
         self._lock = asyncio.Lock()  # 串行化短暂的准备与管理操作，不覆盖运行期。
         self._submissions: dict[tuple[UUID, UUID], asyncio.Task] = {}  # 会话/请求对应的准备，断线后继续并幂等等待。
         self._active: dict[UUID, ActiveRun] = {}  # 每个主 Run 独立的生命周期与取消句柄。
         self._workspace_actions: set[asyncio.Task] = set()  # 人工文件操作请求，关停时等待其线程及资源释放。
         self._warnings: dict[UUID, list[str]] = {}  # 服务异常安全提示，不写伪造 run_finished。
         self._history_cache: dict[UUID, tuple[tuple[object, ...], RunHistory, int]] = {}  # 最近8条/32MiB记录；活动任务可单独保留。
-        self.projects = ProjectManager(self.runs_root, web_config.worktrees_root)  # 独立 Git 归属与审阅事实。
-        self.local_changes = LocalChangeStore(self.runs_root, (self.projects.worktrees_root,))  # 原目录仅保存差异，不派生执行目录。
         self._recovery_tasks: dict[UUID, asyncio.Task[ProjectReview]] = {}  # 并发页面共享一次恢复，全部等待同一完成结果。
         self._recovered: set[UUID] = set()  # 每个中断任务最多恢复捕获一次，避免 GET 重跑 Git。
         self._closing = False  # 关停后永久拒绝新提交。
-        self.conversation_index = ConversationIndex(self)  # 项目下按会话聚合的只读导航。
-        self.conversations = ConversationService(self)  # 会话读取、幂等追加和文件快照复用本调度器。
-        from agent_harness.web.conversation_management import ConversationManager
-        self.management = ConversationManager(self)  # 可变标题、归属及生命周期，与不可变运行事实分开。
-        self.coordinator = Coordinator(self.management.store, web_config.max_concurrent_runs, web_config.max_model_requests, web_config.max_processes)  # 全入口共用资源与宿主锁。
-        from agent_harness.web.integrations import IntegrationService
-        self.integrations = IntegrationService(self)  # 人工成果集成复用队列，不创建模型运行或执行后端。
-        from agent_harness.web.memory_jobs import MemoryJobs
-        self.memory_jobs = MemoryJobs(self)  # 项目历史整理复用队列，仅产生待审草案。
-        from agent_harness.web.jobs import JobQueue
-        self.jobs = JobQueue(self)  # 同一宿主的持久资源队列，启动恢复由明确偏好控制。
-        from agent_harness.automations.service import AutomationService
-        self.automations = AutomationService(self)  # 只增加规则触发入口，实际执行继续复用jobs。
+        self.plan.get("web.host")(self, desktop)
+        for prepare in self.plan.contributions("host.prepare").values():
+            prepare(self, desktop)
 
     @property
     def active_run_ids(self) -> list[UUID]:
         """返回全部尚未收尾的主运行编号列表；不包含只有作业而尚无 Run 的准备阶段。"""
-        return [identifier for identifier, item in self._active.items() if item.task is not None and not item.task.done()]
+        return [identifier for identifier, item in self._active.items()
+                if item.context is not None and item.task is not None and not item.task.done()]
 
     def active_for_session(self, session: str) -> ActiveRun | None:
         """按 session 会话身份定位活动句柄；不存在返回 None，不借用其他项目的执行者。"""
@@ -318,11 +349,15 @@ class WebRunManager:
         self.coordinator.acquire(owner, scope, str(history.manifest.session_id or run_id), str(run_id), recover_run=False)
         task = asyncio.current_task()  # 将持有该租约的请求纳入宿主关停，避免线程仍在修改文件时退出。
         self._workspace_actions.add(task)
+        uncertain = False  # 进程归属未知时保留阻塞租约，交由后台对账。
         try:
             yield
+        except TaskError as error:
+            uncertain = error.code == "issue_cleanup_unknown"
+            raise
         finally:
             try:
-                self.coordinator.release(owner)
+                self.coordinator.release(owner, uncertain=uncertain)
                 self.jobs.kick()
             finally:
                 self._workspace_actions.discard(task)
@@ -341,8 +376,10 @@ class WebRunManager:
             "recent_projects": recent,
             "folder_picker_available": self.folder_picker.available,
             "config": self.run_config,
-            "skills": self.skills.discover(),
-            "mcp_tools": self.mcp.options(),
+            "composition": self.plan.snapshot(),
+            "tool_catalog": tool_catalog(self.run_config),
+            "skills": self.skills.discover() if self.skills is not None else [],
+            "mcp_tools": self.mcp.options() if self.mcp is not None else [],
             "model_providers": self.model_options(),
             "verifiers": [
                 {"id": item.id, "label": item.label, "description": item.description}
@@ -380,7 +417,7 @@ class WebRunManager:
             if definition is None or not definition.enabled:
                 raise WebServiceError(409, "model_provider_disabled", "所选自定义服务商已停用或移除。")
             if definition.version != version:
-                raise WebServiceError(409, "model_provider_changed", "自定义服务商的连接已变更，请用当前配置新建会话。")
+                raise WebServiceError(409, "model_provider_changed", "模型服务商的连接已变更，请刷新后重新选择模型。")
 
     def role_model_key(self, config: RunConfig) -> str:
         """核对独立角色 config 的当前端点并读取凭据，过期时返回可记录的模型错误。"""
@@ -392,12 +429,16 @@ class WebRunManager:
 
     def _project_option(self, preset: ProjectPreset) -> dict:
         """只读探测 preset 的固定 HEAD 与 dirty 标记；复用有界 Git，异常仅使该项目不可用。"""
+        format_command = subprocess.list2cmdline if os.name == "nt" else shlex.join
         option = {
             "id": preset.id, "label": preset.label, "path": str(preset.path),
             "base_ref": "HEAD", "head_commit": None, "source_dirty": False,
             "test_argv": preset.test_argv, "test_timeout_seconds": preset.test_timeout_seconds,
             "python_executable": preset.python_executable,
-            "test_command": subprocess.list2cmdline(preset.test_argv) if os.name == "nt" else shlex.join(preset.test_argv),
+            "test_command": format_command(preset.test_argv),
+            "issue_commands": {name: format_command(argv) for name, argv in preset.issue_argv.items()},
+            "search_provider": preset.search_provider,
+            "issue_auto_repair": preset.issue_auto_repair, "issue_repeat_limit": preset.issue_repeat_limit,
             "available": False, "error": None,
         }
         try:
@@ -457,11 +498,14 @@ class WebRunManager:
                     if section in patch:
                         merged[section] = {**merged[section], **patch.pop(section)}
                 merged.update(patch)
+                job = self.jobs.get(owner)
+                merged.update(job["model_config"])  # 新任务和续轮都使用入队时选定的模型，避免等待期间被默认项或目录编辑覆盖。
                 if memory_policy is not None:
                     merged["memory"] = memory_policy
-                config = load_config(overrides=merged).freeze_models()
+                config = project_config(load_config(overrides=merged).freeze_models(), preset)
+                self.jobs.check_composition(job["composition"], config)
                 self.check_model_versions(config.model_versions())
-                if config.model_versions() != self.jobs.get(owner).get("model_versions", {}):
+                if config.model_versions() != job["model_versions"]:
                     raise WebServiceError(409, "model_provider_changed", "排队期间服务商连接已变更，请重新提交。")
                 source = preset.path if preset is not None else workspace.path
                 task = prepare_task(
@@ -469,7 +513,7 @@ class WebRunManager:
                     python_paths=(preset or workspace).python_paths,
                     python_executable=(preset or workspace).python_executable,
                 )
-                task = task.model_copy(update={"file_references": file_references})
+                task = attach_issue(task.model_copy(update={"file_references": file_references}), job)
                 check_reference_budget(task, config.context.max_input_bytes)
                 selected_id = preset.id if preset is not None else workspace.id
                 mode = request.execution_mode
@@ -483,7 +527,7 @@ class WebRunManager:
                 manifest = RunManifest(run_id=identifier, task=task, config=config, session_id=identifier, origin=origin, planning=planning)
                 api_key = self.api_key(config)
                 validate_execution(manifest, api_key)
-                if config.auto_repair and (preset is None or not preset.test_argv):
+                if config.auto_repair and (not task.issue or task.issue.verification_mode == "strict") and (preset is None or not preset.test_argv):
                     validate_auto_repair(manifest)  # 缺少公开测试先拒绝，避免为无效修复请求创建工作树。
                 if mode == 'local':
                     root = self.local_changes.verify(origin, task.workspace)
@@ -509,10 +553,14 @@ class WebRunManager:
                 # 必须等实际目录确定后冻结，避免把原仓库源码路径带到新工作树。
                 execution = prepare_python_execution(task.workspace, (preset or workspace).python_paths, python_executable=(preset or workspace).python_executable)
                 task = task.model_copy(update={"python_execution": execution})
+                if task.issue:
+                    task = await asyncio.to_thread(discover, task, config, preset.issue_repeat_limit)
+                    check_reference_budget(task, config.context.max_input_bytes)
                 manifest = manifest.model_copy(update={"task": task})
                 validate_auto_repair(manifest)
                 self.check_model_versions(config.model_versions())
-            except (ConfigurationError, ProjectError, SnapshotError, ValidationError, PythonExecutionError, WebServiceError) as error:
+                self.jobs.guard_launch(job)
+            except (ConfigurationError, ProjectError, SnapshotError, ValidationError, PythonExecutionError, WebServiceError, TaskError) as error:
                 if prepared is not None:
                     try:
                         await asyncio.to_thread(self.projects.capture, identifier)
@@ -521,6 +569,8 @@ class WebRunManager:
                         raise WebServiceError(503, "project_prepare_cleanup_failed", "任务尚未启动，项目工作树未能清理；请检查本地项目审阅记录。") from None
                 if isinstance(error, WebServiceError):
                     raise
+                if isinstance(error, TaskError):
+                    raise WebServiceError(409, error.code, error.message) from None
                 if isinstance(error, (ProjectError, SnapshotError)):
                     raise WebServiceError(400, error.code, error.message) from None
                 message = str(error) if isinstance(error, (ConfigurationError, PythonExecutionError)) else "项目测试工作目录或导入路径无效。"
@@ -550,12 +600,10 @@ class WebRunManager:
                     and manifest.automation is None and manifest.permission_resume is None
                     and manifest.human_decision is None and manifest.planning.phase == "execution")
         manifest = manifest.model_copy(update={"crash_recovery": eligible})
+        manifest = freeze_manifest(manifest, resolve(manifest.config))
         item = ActiveRun(manifest, CancellationState(), asyncio.get_running_loop().create_future())
         item.owner = owner
         self._active[manifest.run_id] = item
-        job = self.jobs.get(owner)
-        job.update(status="running", session_id=str(manifest.session_id or manifest.run_id), execution_status="running")
-        self.jobs.save(job)
         item.task = asyncio.create_task(self._execute(item, api_key), name=f"harness-web-{manifest.run_id}")
         await asyncio.wait({item.started, item.task}, return_when=asyncio.FIRST_COMPLETED)
         if item.context is None:
@@ -568,7 +616,11 @@ class WebRunManager:
         内部异常记录固定服务提示并释放槽，不伪造终态；返回 None。取消通过 Runner 收尾。
         """
         def on_context(context: RunContext) -> None:
-            """保存 Runner 已建立的 context 并解锁提交响应；返回 None，不写额外事件。"""
+            """在 context 和运行清单都已可读后发布运行状态，成功时解锁提交响应，保存失败则停止启动。"""
+            # 排队回执和运行进度可能由不同客户端同时读取。提前标为 running 会让它们请求尚不存在的 Run。
+            job = self.jobs.get(item.owner)
+            job.update(status="running", session_id=str(item.manifest.session_id or item.manifest.run_id), execution_status="running")
+            self.jobs.save(job)
             item.context = context
             if not item.started.done():
                 item.started.set_result(None)
@@ -577,11 +629,9 @@ class WebRunManager:
                 item.cancellation.shutdown_requested = True
                 item.cancelling = True
                 raise asyncio.CancelledError
-            if item.manifest.automation is not None:
-                job = self.jobs.get(item.owner)
-                if job.get("automation_stop_requested"):
-                    item.cancelling = True
-                    raise asyncio.CancelledError
+            if item.manifest.automation is not None and job.get("automation_stop_requested"):
+                item.cancelling = True
+                raise asyncio.CancelledError
         limit_token = host_limits.set(self.coordinator.limits)
         try:
             await run_task(
@@ -685,6 +735,8 @@ class WebRunManager:
         active = identifier in self.active_run_ids
         if history.result is not None:
             result = history.result.model_copy(deep=True)
+            if ControlStore(self.runs_root).reviewed(history):
+                result.cleanup_status = "complete"  # 仅当前视图合并复核结论，原命令回执仍为 unknown。
         elif active and item.context is not None:
             result = item.context.result.model_copy(deep=True)
         else:
@@ -694,7 +746,7 @@ class WebRunManager:
         warnings.extend(event.payload["message"] for event in history.events if event.type == "memory_failed" and isinstance(event.payload.get("message"), str))
         try:
             context_view = _context_view(history.events)
-        except ValidationError:
+        except (ValueError, KeyError, TypeError):
             context_view = None
             warnings.append("上下文记录格式无效，请检查原始事件；此处显示为未记录。")
         try:
@@ -706,6 +758,8 @@ class WebRunManager:
             automation=history.manifest.automation,
             run_id=identifier,
             prompt=history.manifest.task.prompt,
+            issue=history.manifest.task.issue,
+            issue_workflow=history.manifest.task.issue_workflow,
             workspace=str(history.manifest.task.workspace),
             python_execution=history.manifest.task.python_execution,
             verification_kind=history.manifest.task.verifier.kind if history.manifest.task.verifier else None,
@@ -728,6 +782,8 @@ class WebRunManager:
             ),
             warnings=warnings,
             config=history.manifest.config,
+            composition=history.manifest.composition,
+            tool_sources=next((event.payload.get("tool_sources") for event in history.events if event.type == "run_started"), None),
             project=self._project_review(identifier),
             project_workspace=self._project_workspace(identifier),
             context=context_view,
@@ -783,7 +839,7 @@ class WebRunManager:
                     "context": context.model_dump(mode="json") if context else None, "warnings": history.warnings}
         except SubagentError as error:
             raise WebServiceError(422, error.code, error.message) from None
-        except (StorageError, ValidationError):
+        except (StorageError, ValueError, KeyError, TypeError):
             raise WebServiceError(503, "subagent_unreadable", "子执行记录无法核对，请检查本地日志。") from None
 
     async def cancel_subagent(self, run_id: UUID, child_id: UUID) -> dict:
@@ -832,12 +888,14 @@ class WebRunManager:
     async def shutdown(self) -> None:
         """停止接纳和出队，取消所有活动 Run 与集成作业，等待准备、子进程及证据收尾。"""
         self._closing = True
+        await self.forge.close()
         await self.automations.close()
         self.jobs.closed = True
+        await self.issues.shutdown()
         if self.integrations.active_job:
             self.integrations.cancel(self.integrations.active_job)
         for job in self.jobs.list():
-            if job.get("kind") == "memory_consolidation" and job["status"] in {"preparing", "running"}:
+            if self.memory_jobs is not None and job.get("kind") == "memory_consolidation" and job["status"] in {"preparing", "running"}:
                 self.memory_jobs.stop(job)
         await asyncio.gather(*(asyncio.shield(task) for task in list(self._submissions.values())), return_exceptions=True)
         async with self._lock:

@@ -7,7 +7,7 @@ import {
   CloseOutlined,
   FileTextOutlined,
   FolderOutlined,
-  PlusOutlined,
+  PaperClipOutlined,
 } from '@ant-design/icons';
 import {
   errorMessage,
@@ -380,14 +380,14 @@ export function ProjectReferences({
 
   return (
     <>
-      <div className="composer-file-references">
+      <div className="composer-file-references" data-attached={items.length > 0}>
         <Button
           ref={addButton}
           type="text"
           size="small"
           aria-label="引用项目文件"
           title={items.length >= 8 ? '每轮最多引用 8 项' : '引用项目文件'}
-          icon={<PlusOutlined />}
+          icon={<PaperClipOutlined />}
           disabled={!target || disabled || items.length >= 8}
           onClick={/* 从项目根目录打开选择器。 */ (event) => show(event.currentTarget, null)}
         >

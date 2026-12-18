@@ -61,19 +61,27 @@ def _read_toml(path: Path, label: str) -> dict[str, Any]:
         raise ConfigurationError(f"无法读取{label}，请确认文件存在、编码正确且可读。") from None
 
 
-def load_config(path: Path | None = None, overrides: dict | None = None) -> RunConfig:
-    """按默认值、显式 TOML、CLI 覆盖的顺序合并并严格校验运行配置。
+def load_config(path: Path | None = None, overrides: dict | None = None, *, defaults: dict | None = None,
+                bind_generation: bool = False) -> RunConfig:
+    """按产品预设、入口默认项、显式 TOML、CLI 覆盖的顺序合并并返回已校验的运行配置。
 
     limits、context、memory 与 permission_policy 按字段合并，列表等其他值整体替换；不修改覆盖字典。
     TOML 的 skill_roots 相对该配置文件解释，overrides 仍要求严格的 Path 列表。
+    defaults 为入口适用的资源和工具初值，None 表示通用运行；显式 TOML 可逐项替换。
+    bind_generation 供交互选模使用；覆盖目标时只继承属于相同连接和模型的采样参数。显式评测协议默认沿用冻结参数。
     不读取环境变量值或 .env，返回的配置只保存各连接登记的环境变量名。
     """
     if overrides is not None and not isinstance(overrides, dict):
         raise ConfigurationError("配置覆盖参数必须是字典。")
     merged = RunConfig().model_dump(mode="python")
-    sources = []
+    # 将预设放在输入侧，冻结过的运行清单不随出厂默认值变化；显式登记的目录可整体替换。
+    sources = [_read_toml(Path(__file__).with_name("ecnu.toml"), "默认模型目录")]
+    explicit_tools = overrides is not None and "tools" in overrides  # 用户显式选择的名称必须全部受支持。
+    if defaults is not None:
+        sources.append(defaults)
     if path is not None:
         document = _read_toml(path, "运行配置文件")
+        explicit_tools = explicit_tools or "tools" in document
         if "skill_roots" in document:
             roots = document["skill_roots"]
             if not isinstance(roots, list) or any(not isinstance(item, str) or not item.strip() for item in roots):
@@ -86,12 +94,16 @@ def load_config(path: Path | None = None, overrides: dict | None = None) -> RunC
         sources.append(document)
     if overrides is not None:
         sources.append(overrides)
+    generation_source = None  # 捕获命令行覆盖前的配置；同一次读取 TOML，避免选模与参数来源读到不同版本。
     for source in sources:
+        if (bind_generation and source is overrides and "generation" not in source
+                and ("provider" in source or "requested_model" in source)):
+            generation_source = merged.copy()
         if "provider" in source and source["provider"] != merged["provider"] and "requested_model" not in source:
             merged.pop("requested_model", None)  # 改供应商时让统一模型字段按新供应商生成默认值。
         for key, value in source.items():
             # 预算、上下文和记忆策略逐字段覆盖；工具数组等值由高优先级来源整体替换。
-            if key in {"limits", "context", "memory", "permission_policy", "hooks"} and isinstance(value, dict) and isinstance(merged[key], dict):
+            if key in {"limits", "context", "memory", "permission_policy", "hooks", "plugins"} and isinstance(value, dict) and isinstance(merged[key], dict):
                 merged[key] = {**merged[key], **value}
             else:
                 merged[key] = value
@@ -99,8 +111,27 @@ def load_config(path: Path | None = None, overrides: dict | None = None) -> RunC
         config = RunConfig.model_validate(merged)
     except ValidationError as error:
         raise ConfigurationError(_validation_message("运行配置", error)) from None
+    from agent_harness.composition import check_tools, tool_catalog
+    from agent_harness.kernel import CompositionError
+    try:
+        if defaults and "tools" in defaults and not explicit_tools:
+            available = {row["id"] for row in tool_catalog(config)}
+            # 入口建议的工具随组合收窄；调用者显式配置的错误名称仍需报错。
+            selected = [name for name in config.tools if name in available]
+            if selected:
+                config = config.model_copy(update={"tools": selected})
+        check_tools(config)
+    except CompositionError as error:
+        raise ConfigurationError(f"插件配置无效：{error}") from None
     if path is not None and any(item.auth == "bearer" and not item.api_key_env for item in config.custom_providers.values()):
         raise ConfigurationError("TOML 中使用 API Key 的自定义服务商需要配置 api_key_env。")
+    if generation_source is not None:
+        try:
+            previous = RunConfig.model_validate(generation_source)
+        except ValidationError:
+            # 来源选择无效但 CLI 已修正时，没有可证明属于目标模型的旧采样参数。
+            return config.inherit_generation()
+        return config.inherit_generation(previous)
     return config
 
 

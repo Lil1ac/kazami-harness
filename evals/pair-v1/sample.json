@@ -1,0 +1,56 @@
+[
+  {
+    "primary": "pending",
+    "neighbor": "pending",
+    "kind": "preserve",
+    "timing": "before",
+    "version": 1,
+    "reason": "none",
+    "feedback": false
+  },
+  {
+    "primary": "passed",
+    "neighbor": "failed",
+    "kind": "preserve",
+    "timing": "before",
+    "version": 1,
+    "reason": "none",
+    "feedback": true
+  },
+  {
+    "primary": "passed",
+    "neighbor": "passed",
+    "kind": "preserve",
+    "timing": "before",
+    "version": 1,
+    "reason": "none",
+    "feedback": false
+  },
+  {
+    "primary": "stale",
+    "neighbor": "stale",
+    "kind": "preserve",
+    "timing": "before",
+    "version": 1,
+    "reason": "stale",
+    "feedback": false
+  },
+  {
+    "primary": "error",
+    "neighbor": "error",
+    "kind": "preserve",
+    "timing": "before",
+    "version": 1,
+    "reason": "execution",
+    "feedback": false
+  },
+  {
+    "primary": "passed",
+    "neighbor": "missing",
+    "kind": "none",
+    "timing": "after",
+    "version": 2,
+    "reason": "removed",
+    "feedback": false
+  }
+]

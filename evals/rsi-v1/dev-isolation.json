@@ -1,0 +1,42 @@
+{
+  "base": "33e041925f27554f747107e415514022374aeb0aa9d680099557b7fa13003024",
+  "drivers": {
+    "roster.py": "5f41ed68b0e8b35188f54fe3fbb86ec2aa1fa96d444c09efe773fbd41ea68f7a",
+    "prepare.py": "400e4d6681f82cf8be5b0e2406a9dd4bfde047034c66e0e7571b76094a90117e",
+    "freeze.py": "a592fe8940ea67e459d3549e7a65028d90fc158a75418e33f02af8b35dd923dd",
+    "worker.py": "58271f4e24456707533247f88e7ef2fe0957b647ca296b4ff5d60cbdfaba7c9d",
+    "meter.py": "56d4a2a144dde373ca99096783602f019727652e59da9238d2160ebc78d38b51",
+    "dispatch.py": "70752dddc93c6c3600b5645f74404c17fde42d5a1e0dead5d931cf65a42763e5",
+    "isolated.py": "a6e4efd154b744c35b43a066a1978b3ef2d9892d1145a998ab2a965f6ecad2d1"
+  },
+  "purpose": "为未发出网络请求的槽位分配独立数据库及执行锁。原题、计量器、程序源码、生成参数、分组、首份回执保留，两个中断试次单独存证。",
+  "previous": [
+    {
+      "index": 1,
+      "report": "828bbeac-2e98-4ffe-a760-21d421c42c25",
+      "report_sha": "b3bec50a2e124aa29f016950267f529973d6163a17596e49171d83aec2a3bc28",
+      "transport_started": false,
+      "stop": "internal_error",
+      "events_sha": "ca26b76c31fa700059427778a58346e0ee428a0a4bd13d38b87a73bbedb0dbb6",
+      "driver_files": {
+        "execution-bf18b0e802294ed2be492d94c5f72f9c.log": "cf8dede8ad90369dfa8740251453122cadacddd6f3b9c493bfa44bbff62c16ab",
+        "progress.json": "054789c611331d37d0a2bf1a2f48bbbf6cd80d20cba3dbbda074b7fc42729f71",
+        "started.json": "1bd423d5b939b9bc748d63071831524430968048352eafa83d76e423aecd82e9"
+      }
+    },
+    {
+      "index": 2,
+      "report": "b575c8cd-44f4-497a-b160-4f285021e569",
+      "report_sha": "8d742314e5e7e203f00e39449f05bde6978133a5bffda6b94cd3253e5ddc2dce",
+      "transport_started": false,
+      "stop": "evaluation_error",
+      "events_sha": null,
+      "driver_files": {
+        "execution-d2f1ea61efb14570be55c9ef2173c166.log": "2c5ef94ec96849b522a9a2cdd8f57c7fa5ee3d8ae1ef600b47ed4c94cc28f3ec",
+        "progress.json": "4ca40fcfd09bc0bdb7bb3e4572dd46fdf23378f7d39efd8f5916c423b773f936",
+        "started.json": "3b8a8a05807789a9ddd46edec0c41dfc1017236d9e62f07cc07f9f7940df9bb2"
+      }
+    }
+  ],
+  "retained": "f05f59936fe59df6ef94b6e73078eda8d987d2d526dcfa8e23fee2c63ce054a7"
+}

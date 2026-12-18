@@ -10,7 +10,7 @@ from agent_harness.schemas import AutomationOrigin, PythonExecution, ContextView
 from agent_harness.projects import ProjectReview, ProjectWorkspace
 from agent_harness.web.conversation_management import ConversationManagement
 from agent_harness.execution.local import LocalChangeView
-from agent_harness.schemas import MemorySelection, ModelSelection
+from agent_harness.schemas import IssueDraft, IssueSnapshot, IssueWorkflow, MemorySelection, ModelSelection
 from agent_harness.schemas import MAX_FILE_REFERENCES, ProjectFileReference
 from agent_harness.model_selection import ModelProvider, ModelRole, ModelVersion
 from agent_harness.permissions.models import ActionDecision, PermissionMode
@@ -23,7 +23,7 @@ class RunConfigPatch(DataModel):
     mcp_tools: list[McpToolSelection] | None = Field(default=None, max_length=16)  # None 继承，[] 明确撤去所有外部工具。
     permission_mode: PermissionMode | None = None  # None继承；只能选择会话模式，不能修改宿主规则。
     memory: MemorySelection | None = None  # None 继承，只开放使用和候选选择，不允许页面修改宿主限额。
-    auto_repair: bool | None = None  # None继承；显式开启要求宿主公开项目测试，首版最多两次修复。
+    auto_repair: bool | None = None  # 普通工单默认对公开回归返修，其他任务 None 继承；每单合计最多两次。
     provider: ModelProvider | None = None  # None 继承；选择供应商时须同时明确模型。
     requested_model: str | None = Field(default=None, min_length=1, max_length=200)  # None 沿用宿主模型。
     role_models: dict[ModelRole, ModelSelection] | None = None  # None 继承，空映射让全部角色继承父级。
@@ -43,6 +43,8 @@ class RunConfigPatch(DataModel):
 
 # 提交任务时不接受宿主任意路径、程序参数或密钥。
 class CreateRunRequest(DataModel):
+    issue_id: UUID | None = Field(default=None, strict=False)  # 从工单中心启动时沿用已保存的工单。
+    issue: IssueDraft | None = None  # 有值时创建本地修复工单，起点必须是独立 Git 工作树。
     mode: Literal["auto", "plan"] = "auto"  # auto允许Agent主动规划；plan由用户明确限制为先规划。
     prompt: str = Field(min_length=1, max_length=65536)  # 本次任务描述，空白由 TaskSpec 拒绝。
     workspace_id: str | None = Field(default=None, min_length=1, max_length=64)  # 普通任务工作区，与 project_id 二选一。
@@ -60,6 +62,10 @@ class CreateRunRequest(DataModel):
         """要求普通工作区与项目二选一，项目检查只能来自宿主配置；返回自身，无副作用。"""
         if (self.workspace_id is None) == (self.project_id is None):
             raise ValueError("工作区与项目必须二选一")
+        if self.issue_id and self.issue is None:
+            raise ValueError("从工单中心启动需要确认当前工单内容")
+        if self.issue is not None and (self.project_id is None or self.execution_mode != "isolated"):
+            raise ValueError("修复工单需要 Git 项目和独立工作树")
         if self.project_id is not None and self.verifier_id is not None:
             raise ValueError("项目任务不接受普通验收器")
         if self.project_id is None and self.base_ref != "HEAD":
@@ -71,6 +77,8 @@ class CreateRunRequest(DataModel):
 
 # 追加要求只接受会话请求内容，工作区和验收来源继承父运行并由宿主核对。
 class FollowupRequest(DataModel):
+    repair_version: int | None = Field(default=None, ge=1)  # 明确基于哪次验收发起受预算限制的返修。
+    issue: IssueDraft | None = None  # 普通续轮提交修订，省略则继承上轮；审批和恢复必须使用原版。
     resume: bool = False  # True 仅恢复安全暂停，沿用原预算且不能混入配置或审批决定。
     action_decision: ActionDecision | None = None  # 具体动作决定，与计划决定互斥，不接受动作参数。
     mode: Literal["auto", "plan"] | None = None  # None继承；auto不能解除未批准计划的只读状态。
@@ -78,6 +86,7 @@ class FollowupRequest(DataModel):
     request_id: UUID = Field(strict=False)  # 浏览器生成的UUID字符串；相同编号和载荷只执行一次。
     prompt: str = Field(min_length=1, max_length=65536)  # 本次新要求，不要求用户重述历史。
     config: RunConfigPatch = Field(default_factory=RunConfigPatch)  # 按字段覆盖前轮可编辑配置。
+    model_versions: dict[ModelProvider, ModelVersion] | None = Field(default=None, max_length=3)  # 切换时提交页面确认的主模型及独立角色连接版本；普通继承可省略。
     file_references: list[ProjectFileReference] = Field(default_factory=list, max_length=MAX_FILE_REFERENCES)  # 普通续轮可引用会话实际工作区。
 
     @model_validator(mode="after")
@@ -87,8 +96,12 @@ class FollowupRequest(DataModel):
             raise ValueError("动作决定不能同时修改配置、模式或计划")
         if self.resume and (self.action_decision is not None or self.decision is not None or self.mode is not None or self.config.model_dump(exclude_unset=True)):
             raise ValueError("暂停恢复不能修改配置、权限或计划")
+        if self.decision is not None and any(getattr(self.config, field) is not None for field in ("provider", "requested_model", "role_models")):
+            raise ValueError("处理计划或问题时沿用原模型，请在普通消息中切换模型")
         if self.file_references and (self.action_decision is not None or self.decision is not None or self.resume):
             raise ValueError("请在普通消息中添加项目文件引用")
+        if self.issue is not None and (self.action_decision or self.decision or self.resume):
+            raise ValueError("请在普通续轮中修订工单")
         return self
 
 
@@ -132,6 +145,7 @@ class ConversationSource(DataModel):
 class ConversationRunState(DataModel):
     """会话列表使用的最新轮状态；不携带完整回答、配置或工具输出。"""
 
+    issue: bool  # 工单的 validation_status 只代表项目回归，分项验收另有独立证据。
     execution_status: Literal["created", "running", "completed", "failed", "cancelled", "timed_out", "limit_exceeded", "waiting_input"]  # 等待用户也是真实终态，不标为开发完成。
     validation_status: Literal["unverified", "passed", "failed", "error"]  # 最新轮验收事实。
     cleanup_status: Literal["not_needed", "complete", "incomplete", "unknown"]  # 最新轮清理事实。
@@ -189,7 +203,7 @@ class LifecycleComponentView(DataModel):
     """显示单个实际进入的宿主组件及其控制结果。"""
 
     name: str  # 稳定注册标识。
-    source: str  # 执行该组件的宿主 Python 模块。
+    source: str  # 提供该组件的插件 ID，来自本次阶段执行事件。
     outcome: Literal["proceed", "replan", "wait", "finish", "abort", "interrupted"]  # 实际返回或中断。
     reason: str | None = None  # 有稳定等待或终止原因时展示。
 
@@ -204,6 +218,10 @@ class LifecycleStageView(DataModel):
 
 # 活动与历史运行共用同一视图，interrupted 表示缺少可信终态，绝不伪造失败结论。
 class RunView(DataModel):
+    issue: IssueSnapshot | None = None  # 绑定此轮的工单版本与核对指令，普通任务为 None。
+    issue_workflow: IssueWorkflow | None = None  # 普通工单固定的公开测试来源、构建入口和已有测试路径。
+    tool_sources: dict[str, str] | None = None  # 启动事件的工具与插件来源，尚未进入执行时为空。
+    composition: dict  # 清单内固定的运行组合，仅含插件版本、来源及配置指纹。
     automation: AutomationOrigin | None = None  # 自动化来源；历史与人工接续显示同一规则/触发。
     run_id: UUID  # 与落盘登记一致的运行编号。
     prompt: str  # 原任务描述。
@@ -260,6 +278,10 @@ class ProjectSettingsRequest(DataModel):
 
     python_executable: str | None = Field(default=None, max_length=4096)  # None/空白按 PATH；非空为项目解释器路径。
     test_command: str = Field(default="", max_length=4096)  # 空字符串清空测试；仅分词，不经 Shell。
+    issue_auto_repair: bool | None = None  # 仅在用户明确保存时更改自动返修授权。
+    issue_repeat_limit: int | None = Field(default=None, ge=2, le=3)  # 省略沿用当前停止阈值。
+    issue_commands: dict[str, str] | None = Field(default=None, max_length=12)  # 本地登记的分项命令，省略保留，空字典清空。
+    search_provider: Literal["text", "python"] | None = None  # Git 项目的检索实现，显式为空时跟随宿主。
     test_timeout_seconds: float = Field(default=30.0, gt=0, le=3600, allow_inf_nan=False)  # 项目测试超时，单位秒。
 
 

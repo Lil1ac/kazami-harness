@@ -1,5 +1,5 @@
 import type { CommandExecution } from './runtimeTypes';
-import type { RunResult, RunView, VerificationAttempt, VerificationResult } from './types';
+import type { RunResult, RunView, ValidationStatus, VerificationAttempt, VerificationResult } from './types';
 
 /** 输出深链接。call 对应过程中的根运行工具回执，command 对应实际命令，check 对应检查次数。 */
 export type OutputTarget = `call:${string}` | `command:${string}` | `check:${number | 'latest'}`;
@@ -37,6 +37,9 @@ const commandReasons: Record<string, string> = {
 }; // 从宿主原因码映射简明提示，未识别原因保留通用结论。
 
 const checkReasons: Record<string, string> = {
+  no_tests: '未收集到可执行的测试用例',
+  test_environment: '测试环境或依赖不可用',
+  source_changed: '检查期间源码发生变化，结果失效',
   assertion_failed: '检查发现结果不符合要求',
   verifier_exit_error: '检查进程异常退出',
   verifier_timeout: '检查超过执行时限',
@@ -52,13 +55,25 @@ export function parseOutputTarget(value: string | null): OutputTarget | undefine
   return value as OutputTarget;
 }
 
-/** 判断此轮是否有公开项目测试，原目录项目也使用测试文案。 */
-export function usesProjectChecks(run: RunView): boolean {
-  return (
-    run.verification_kind === 'project_tests' ||
-    Boolean(run.project) ||
-    run.source_kind === 'project'
-  );
+/** 列表可只提供布尔标记，详情则使用宿主冻结的完整项目与工单。 */
+export interface CheckSource {
+  issue?: RunView['issue'] | boolean; // 工单验收与普通回归分开记录。
+  project?: RunView['project'] | boolean; // 列表可只知道创建时是否属于项目。
+  source_kind?: RunView['source_kind']; // 原目录模式也能确定测试来源。
+  verification_kind?: RunView['verification_kind']; // 详情中保留实际的检查用途。
+}
+
+/** 公开测试在工单中称为项目回归，避免与逐项工单验收混淆。 */
+export type CheckKind = 'regression' | 'project' | 'workspace';
+export const checkTitles: Record<CheckKind, string> = {
+  regression: '项目回归', project: '项目测试', workspace: '独立验收',
+};
+
+/** 从快照判定结果的业务用途，工单标识优先于 Git 项目标识。 */
+export function checkKind(run: CheckSource): CheckKind {
+  if (run.issue) return 'regression';
+  if (run.verification_kind === 'project_tests' || run.project || run.source_kind === 'project') return 'project';
+  return 'workspace';
 }
 
 /** 读取固定检查序列；只有单条当前检查的快照可按实际修复次数直接定位。 */
@@ -69,11 +84,14 @@ export function checkAttempts(result: RunResult): VerificationAttempt[] {
     : verification_attempts;
 }
 
-/** 将具体进程结果转成易读状态，项目检查沿用项目测试术语。 */
-export function checkLabel(status: VerificationResult['status'], project: boolean): string {
-  if (status === 'passed') return project ? '测试通过' : '验收通过';
-  if (status === 'failed') return project ? '测试未通过' : '验收未通过';
-  return project ? '测试运行异常' : '验收运行异常';
+/** 概览、对话与输出使用相同的状态名称；历史记录缺少来源时使用中性说明。 */
+export function checkLabel(status: ValidationStatus, kind?: CheckKind | null, reason?: string | null): string {
+  if (reason === 'no_tests') return '未收集到测试用例';
+  if (reason === 'issue_build_failed') return '项目构建未通过';
+  if (reason === 'test_environment') return '测试环境或依赖不可用';
+  const name = kind === 'regression' ? '项目回归' : kind === 'project' ? '测试' : kind === 'workspace' ? '验收' : '检查';
+  if (status === 'unverified') return kind === 'regression' ? '项目回归未执行' : '未' + name;
+  return name + (status === 'passed' ? '通过' : status === 'failed' ? '未通过' : '运行异常');
 }
 
 /** 返回当前检查的简明失败原因；通过时没有需要说明的错误。 */

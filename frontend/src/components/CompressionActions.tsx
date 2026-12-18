@@ -1,14 +1,7 @@
 import { Tag } from 'antd';
-import { formatContextBytes } from '../context';
+import { useId } from 'react';
+import { contextActionLabel, formatContextBytes } from '../context';
 import type { ContextView, WorkSummary } from '../types';
-
-/** 压缩事件种类的可读名称；失败与成功替换分别显示。 */
-const actionLabels = {
-  offload: '输出外置',
-  mask: '旧结果遮蔽',
-  summary: '结构化摘要',
-  summary_failed: '摘要未采用',
-};
 
 /** 摘要字段只作为历史工作记录展示，宿主验收状态继续单独显示。 */
 const summaryLabels: Record<keyof WorkSummary, string> = {
@@ -22,13 +15,43 @@ const summaryLabels: Record<keyof WorkSummary, string> = {
 
 /** 展示持久化输入变换与证据引用；不推断摘要代表本轮测试通过。 */
 export function CompressionActions({ context }: { context: ContextView }) {
+  const headingId = useId(); // 同屏可能展开多轮或子运行，各自关联本区标题。
   const actions = context.actions ?? []; // 旧记录不从配置补造事件。
+  // 按稳定编号解析父任务和折叠记录，即使多个任务同名也能对应正确的范围。
+  const titles = new Map(context.scopes.map((scope) => [scope.scope_id, scope.title]));
   return (
-    <section className="context-compression" aria-labelledby="compression-heading">
-      <h3 id="compression-heading">上下文压缩记录</h3>
-      <p className="muted">
-        原始对话和执行记录继续保留。这里展示模型输入的变换；摘要调用计入模型轮次和用量。
-      </p>
+    <section className="context-compression" aria-labelledby={headingId}>
+      <h3 id={headingId}>上下文压缩记录</h3>
+      {context.scopes.length > 0 && (
+        <section aria-label="子任务范围">
+          <h4>子任务范围</h4>
+          {context.scopes.map(/* 一个回执对应同一范围的最新状态。 */ (scope) => (
+            <details key={scope.scope_id} className="context-action">
+              <summary>{scope.title} <Tag>{scope.result === null ? '进行中' : '已结束'}</Tag></summary>
+              {scope.parent_id && <p>父任务 · {titles.get(scope.parent_id)}</p>}
+              {scope.task_id && <p>清单项 · {scope.task_id}</p>}
+              {scope.result && <p>{scope.result}</p>}
+              {scope.reference && <code>{scope.reference}</code>}
+            </details>
+          ))}
+        </section>
+      )}
+      {context.reads.length > 0 && (
+        <details className="context-action">
+          <summary>
+            原文回读（{(context.read_count ?? 0) > context.reads.length ? '最近 ' : ''}
+            {context.reads.length} 条记录）
+          </summary>
+          {context.reads.map(/* 事件序号标识每次实际取回的字节页。 */ (read) => (
+            <p key={read.seq}>事件 #{read.seq} · 字节 [{read.offset}, {read.next_offset}) · <code>{read.reference}</code></p>
+          ))}
+        </details>
+      )}
+      {context.offload_count != null && context.read_count != null && context.deduplicate_count != null && (
+        <p>
+          外置 {context.offload_count} 次 · 回读 {context.read_count} 页 · 去重 {context.deduplicate_count} 次
+        </p>
+      )}
       {context.action_count !== undefined && (
         <p className="muted">
           已记录 {context.action_count} 次变换 · 摘要调用 {context.summary_calls ?? 0} 次
@@ -44,7 +67,7 @@ export function CompressionActions({ context }: { context: ContextView }) {
           >
             <summary>
               <Tag color={action.kind === 'summary_failed' ? 'warning' : undefined}>
-                {action.reason === 'input_budget' ? '按输入预算缩减' : actionLabels[action.kind] ?? action.kind}
+                {contextActionLabel(action.kind, action.reason)}
               </Tag>
               {formatContextBytes(action.before_bytes)} → {formatContextBytes(action.after_bytes)}
             </summary>
@@ -52,10 +75,12 @@ export function CompressionActions({ context }: { context: ContextView }) {
               原始消息范围 [{action.source_start}, {action.source_end}) · 拟请求第{' '}
               {action.model_turn} 轮
             </p>
+            {action.scope_id && <p>子任务 · {titles.get(action.scope_id)}</p>}
+            {action.duplicate_of != null && <p>与原始消息 #{action.duplicate_of} 的输出相同</p>}
             <p className="muted">
               证据引用：<code>{action.reference}</code>
             </p>
-            {action.reason && action.reason !== 'input_budget' && (
+            {action.reason && !['input_budget', 'command_excerpt', 'read_checkpoint'].includes(action.reason) && (
               <p className="stop-reason">
                 {action.reason === 'inherited'
                   ? '来源已核验，复用前轮摘要，未额外调用模型。'

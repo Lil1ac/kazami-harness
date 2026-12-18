@@ -70,7 +70,7 @@ class Suite(DataModel):
         return self
 
 
-CONTEXT_POLICIES = ("off", "window", "masking", "hybrid", "hybrid_handoff", "hybrid_budgeted", "hybrid_budgeted_verified_handoff")  # 运行策略名称。
+CONTEXT_POLICIES = ("off", "window", "masking", "hybrid", "scoped", "hybrid_handoff", "hybrid_budgeted", "hybrid_budgeted_verified_handoff")  # 运行策略名称。
 
 
 class EvaluationGroup(DataModel):
@@ -108,7 +108,8 @@ class Experiment(DataModel):
     seed: int = Field(default=20261112, ge=0, description="试次顺序与重采样种子，不承诺模型确定性。")
     max_model_calls: int = Field(default=160, ge=1, le=20000, description="整批请求上限，含摘要及格式修复。")
     max_known_tokens: int = Field(default=2000000, ge=1, description="已结算token停止线，含失败成本。")
-    max_cost_cents: int | None = Field(default=None, ge=1, description="整批美元分；None用于无计费夹具。")
+    max_cost_cents: int | None = Field(default=None, ge=1, description="固定 DeepSeek 费率的整批美元分上限，None 表示未选择美元预算。")
+    max_cost_credits: int | None = Field(default=None, ge=1, description="ECNU 整批峰时估算上限，单位为整数 credits；与美元上限互斥。")
     max_consolidation_calls: int = Field(default=4, ge=1, le=4, description="记忆单项目整理请求上限。")
     grader_timeout_seconds: float = Field(default=20.0, gt=0, le=600, description="独立评分超时秒数，不占Agent执行时钟。")
 
@@ -125,8 +126,10 @@ class Experiment(DataModel):
         policies = [group.context_policy for group in self.groups]
         if self.kind == "memory" and (tuple(policies) != MEMORY_STRATEGIES or self.repeats != 1 or self.max_model_calls > 300):
             raise ValueError("记忆试点固定四组、每题一次、至多300次调用")
-        if self.kind == "memory" and self.max_cost_cents is not None:
-            raise ValueError("记忆试点未启用美元限额")
+        if self.max_cost_cents is not None and self.max_cost_credits is not None:
+            raise ValueError("请按当前服务商选择一种费用单位")
+        if self.kind == "memory" and (self.max_cost_cents is not None or self.max_cost_credits is not None):
+            raise ValueError("记忆试点含独立整理请求，仅支持调用数和 token 限额")
         if self.kind == "context" and any(policy in MEMORY_STRATEGIES for policy in policies):
             raise ValueError("上下文评测不使用记忆策略")
         if "hybrid_budgeted_verified_handoff" in policies and set(policies) != {"hybrid_budgeted", "hybrid_budgeted_verified_handoff"}:

@@ -6,11 +6,13 @@ from hashlib import sha256
 
 from agent_harness.providers.base import ToolCall
 from agent_harness.runtime.pipeline import Abort, Decision, Pipeline, Proceed, Replan, Stage
+from agent_harness.runtime.progress import Remaining, editable
 from agent_harness.runtime.receipts import record_tool, skipped
 from agent_harness.runtime.runner import AgentStopped
 from agent_harness.runtime.session import Session
 from agent_harness.storage.runs import StorageError
 from agent_harness.tools.registry import ToolExecutor
+from agent_harness.tools.catalog import ToolInvocation
 
 
 @dataclass
@@ -23,6 +25,7 @@ class ToolStep:
     started: bool = False  # 真实工具边界已通过参数和权限检查。
     result: dict = field(default_factory=dict)  # 工具实际返回值；执行前为空。
     index: int = 0  # 在当前完整模型响应工具列表中的位置，从 0 开始。
+    cancelled_result: dict | None = None  # 仅归属本次启动的进程回收证据，未取得时保持 None。
 
 
 async def invoke_tool(session: Session, step: ToolStep, *, action_id: str | None = None) -> dict:
@@ -47,28 +50,25 @@ async def invoke_tool(session: Session, step: ToolStep, *, action_id: str | None
         if asyncio.get_running_loop().time() >= context.deadline:
             raise TimeoutError
         fields = {"action_id": action_id} if action_id is not None else {}
+        if isinstance(executor, ToolExecutor):
+            spec = executor.catalog.get(call.name)
+            fields["plugin"] = executor.tool_sources().get(call.name)
+            fields["evidence_roles"] = sorted(spec.access.roles) if spec else []
         context.emit("tool_started", {"call_id": call.call_id, "name": call.name,
                                       "arguments_json": call.arguments_json, **fields, **identity,
                                      "title": executor.external_title(call.name) if isinstance(executor, ToolExecutor) else None})
         step.started = True
 
-    managed = hasattr(executor, "before_execute")
-    if managed:
-        executor.call_id = call.call_id
-        executor.deadline = context.deadline
-        executor.before_execute = tool_started
-        if isinstance(executor, ToolExecutor):
-            executor.file_journal = write_fact if journal else None
-    else:
-        tool_started()  # 注入执行器没有门禁回调，调用前按相同事件契约记录。
+    invocation = ToolInvocation(call.call_id, context.deadline, tool_started, write_fact if journal else None)
+    invoke = getattr(executor, "invoke", None)
     try:
+        if invoke is not None:
+            return await invoke(call.name, call.arguments_json, invocation)
+        invocation.started()  # 简单注入执行器的入口即执行边界。
         return await executor.execute(call.name, call.arguments_json)
-    finally:
-        if managed:
-            executor.deadline = None
-            executor.before_execute = None
-        if isinstance(executor, ToolExecutor):
-            executor.file_journal = None
+    except (asyncio.CancelledError, TimeoutError) as error:
+        step.cancelled_result = getattr(error, "harness_tool_receipt", None)
+        raise
 
 
 def interrupted_result(session: Session, step: ToolStep | None, *, deadline_reached: bool = False) -> dict:
@@ -77,7 +77,7 @@ def interrupted_result(session: Session, step: ToolStep | None, *, deadline_reac
     timeout = deadline_reached or (context.timeout_scope.expired() if context.timeout_scope is not None
                                   else asyncio.get_running_loop().time() >= context.deadline)
     if step is not None and step.started:
-        actual = getattr(session.executor, "cancelled_result", None)
+        actual = step.cancelled_result
         if actual is not None:
             if timeout and step.call.name == "search_files":
                 return {**actual, "data": {**actual["data"], "timed_out": True},
@@ -93,11 +93,12 @@ async def execute_batch(session: Session, pipeline: Pipeline, batch: list[ToolCa
     next_index = 0  # 指向第一条尚未保存回执的调用。
     step: ToolStep | None = None
 
-    def commit(result: dict) -> None:
-        """为当前未配对调用保存 result，成功后推进索引，避免异常路径产生重复回执。"""
+    def commit(result: dict) -> dict:
+        """保存当前调用的 result，推进索引并返回实际进入历史的回执，避免进度判断使用裁页前的文本。"""
         nonlocal next_index
-        record_tool(context, batch[next_index], result, session.messages)
+        recorded = record_tool(context, batch[next_index], result, session.messages)
         next_index += 1
+        return recorded
 
     def fill(decision: Decision) -> None:
         """按 decision 为未执行项批量保存原因；未声明原因时使用统一跳过说明。"""
@@ -114,7 +115,25 @@ async def execute_batch(session: Session, pipeline: Pipeline, batch: list[ToolCa
 
             record_root_handoff_finished(session, "invalid", reason="handoff_tools_disabled")
         return blocked
+    # 模型可能返回未展示的写入调用。在首次副作用前整批退回，下一轮重新按宿主权限投影。
+    limited = session.turn.strategy_tools
+    if limited is not None and any(call.name not in limited for call in batch):
+        blocked = Replan("上一轮为只读复查，工具批次未执行。请根据本轮实际工具继续。",
+                         "strategy_read_only", "本次复查只允许已展示的只读工具。")
+        fill(blocked)
+        return blocked
     if len(batch) > context.available("tool_calls"):
+        # 不截取带副作用的前缀。仅在仍可执行缩小后的请求并有一轮答复时退回一次。
+        budget = Remaining.capture(session)
+        if ((getattr(session.executor, "delivery", None) is not None or editable(session))
+                and not session.progress.resized
+                and budget.tools and budget.turns >= 2 and budget.seconds > 0):
+            feedback = f"整批 {len(batch)} 个工具均未执行。剩余 {budget.tools} 次工具，请缩小到预算内的必要操作或直接说明结果。"
+            smaller = Replan(feedback, "skipped_limit", "本批整体超出剩余工具次数，未执行。")
+            fill(smaller)
+            session.progress.resized = True
+            session.progress.publish(session, budget, "batch_too_large")
+            return smaller
         blocked = Abort("limit_exceeded", "max_tool_calls", "skipped_limit")
         fill(blocked)
         return blocked
@@ -139,7 +158,8 @@ async def execute_batch(session: Session, pipeline: Pipeline, batch: list[ToolCa
             context.consume("tool")
             context.emit("tool_requested", {"call_id": step.call.call_id, "name": step.call.name})
             step.result = await invoke_tool(session, step)
-            commit(step.result)
+            recorded = commit(step.result)
+            session.progress.observe(step.call, recorded)
             if (context.result.cleanup_status not in {"unknown", "incomplete"}
                     and asyncio.get_running_loop().time() >= context.deadline):
                 raise TimeoutError

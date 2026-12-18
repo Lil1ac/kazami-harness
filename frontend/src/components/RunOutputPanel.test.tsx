@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { getRuntime, getCommandOutput, stopCommand } from '../api';
 import type { CommandExecution } from '../runtimeTypes';
-import { makeRun, makeVerification } from '../test/fixtures';
+import { makeIssue, makeRun, makeVerification } from '../test/fixtures';
 import { RunOutputPanel } from './RunOutputPanel';
 
 vi.mock(
@@ -60,6 +60,20 @@ beforeEach(
   },
 );
 
+it('丢失的错误流直接展示已保存预览', /* 不再请求不存在的原件或回落到空的标准输出。 */ async () => {
+  vi.mocked(getRuntime).mockResolvedValue({
+    active: false, state: null, commands: [{
+      ...command, status: 'failed', missing_streams: ['stderr'],
+      result: { exit_code: 1, error_code: 'command_nonzero_exit', captured_bytes: 42,
+        truncated: true, stderr: 'ModuleNotFoundError' },
+    }],
+  });
+  show();
+  expect(await screen.findByText('ModuleNotFoundError')).toBeVisible();
+  expect(screen.getByText(/原件不可用/)).toBeVisible();
+  expect(getCommandOutput).not.toHaveBeenCalled();
+});
+
 it('按宿主字节前进并按真实归属停止子命令', /* 两个中文字符对应六个字节。 */ async () => {
   const user = userEvent.setup();
   vi.mocked(getRuntime).mockResolvedValue({ active: true, commands: [command], state: null });
@@ -100,6 +114,14 @@ it('按宿主字节前进并按真实归属停止子命令', /* 两个中文字�
   );
   await user.click(screen.getByRole('button', { name: '停止命令' }));
   expect(stopCommand).toHaveBeenCalledWith('run-a', 'command-a', 'member-run');
+});
+
+it('工单的独立检查日志与状态均标为项目回归', /* 不把回归日志误算为条件验证。 */ () => {
+  const run = makeRun({ issue: makeIssue(), verification_kind: 'project_tests' });
+  run.result.verification = makeVerification('passed');
+  show({ run, target: 'check:latest' });
+  expect(screen.getByRole('button', { name: /项目回归.*项目回归通过/ })).toBeInTheDocument();
+  expect(screen.getAllByText('项目回归通过')).toHaveLength(2);
 });
 
 it('历史快照保留首次失败的错误流和下载，最后一次通过仍可独立选中', /* 固定旧检查。 */ async () => {

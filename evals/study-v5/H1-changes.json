@@ -1,0 +1,41 @@
+{
+  "after": "H1",
+  "before": "H0",
+  "changes": {
+    "docs/CONTEXT_MANAGEMENT.md": {
+      "current": "c8374946310c74427116f5ebf646f109a77ca7ed49e84331141684c11672ee71",
+      "previous": "fe77c139e1f4fc0600c4b085ec6eac6e21f85425ed91f1b08cc5e95fc8d64d0b"
+    },
+    "src/agent_harness/context/compression.py": {
+      "current": "aac629256463ebdb79778bb5f05509b07f3a871b3a406b321c17830c0d1bcd65",
+      "previous": "d61bea0ba5553aeaed0f11df1f0d3603f7ce32cf41acca2b0f8c220e0c71b08d"
+    },
+    "src/agent_harness/context/read_ranges.py": {
+      "current": "c5db43db8ce4d03bbd2fa1e1cec027ff4d06dcbc7977ba6b45d96bf32a2f87c0",
+      "previous": null
+    },
+    "src/agent_harness/runtime/progress.py": {
+      "current": "d15d4122c57a135d4cc773aedcd66d4585ede2ed97077810c75977b3992e5d42",
+      "previous": "374b1b7bd7caebc4e47b154d94f1dc91760d512a4ae72363397b2352c25d2e57"
+    },
+    "src/agent_harness/runtime/tool_batch.py": {
+      "current": "b621e39cd2cf83ac9195ed1956d4b7bf57af60ce8ee1fa34d00bf9baf66ba903",
+      "previous": "0ca710905cc4e749801186cdae244fb6e877db087cd07350a7f50c5be1e30c67"
+    },
+    "tests/context/test_read_ranges.py": {
+      "current": "7837752770c1ff2628ac58aa198d8f770921a85618d2d2b2ac6c8847705e2d06",
+      "previous": null
+    },
+    "tests/runtime/test_progress.py": {
+      "current": "f19fedbab0cf3062bd56b2dd8f3fe9bcd258e60cff81cb0ee9a5bf0ce0c70865",
+      "previous": "9975872afa48afd6a1dc36bf989e7756d69096a4ba204c80d5e13e1ec501e080"
+    }
+  },
+  "evidence": {
+    "after.zip": "24b2ed3733d6cff2e464b6a44605cfa91cd2a76ca6504084f387f6690c15aa17",
+    "before.zip": "55caeac912d8807ed3a39e4cd68cc85c21b2fc9fdfb11c6d0f3299321c9383ec",
+    "changes.diff": "621034e1d1d7d663c33cdba3e61e5da0187b75df31f78929077ed1b14c1bab97"
+  },
+  "from_snapshot": "8f16aa1b5169ebc43f3ac344175a171e0a698cb417d32ec520018f9b3e598a6f",
+  "to_snapshot": "35be4e45249933aa5b9e54cf6d77577c7435439882db17d9c1f09ed6b8a5a0c4"
+}

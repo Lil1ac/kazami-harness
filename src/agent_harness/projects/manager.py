@@ -734,8 +734,10 @@ class ProjectManager:
             position += 1
             if position >= len(records):
                 raise ProjectError("project_snapshot_failed", "Git 文件列表格式无效。")
+            previous = None
             if kind in (b"R", b"C"):
-                position += 1  # 重命名的源路径已包含在可下载补丁中，界面显示目标路径。
+                previous = records[position].decode("utf-8")
+                position += 1
             if position >= len(records):
                 raise ProjectError("project_snapshot_failed", "Git 重命名列表格式无效。")
             name = records[position].decode("utf-8")
@@ -743,5 +745,5 @@ class ProjectManager:
             status = {b"A": "added", b"M": "modified", b"D": "deleted", b"R": "renamed", b"T": "modified"}.get(kind)
             if status is None:
                 raise ProjectError("project_snapshot_unsupported", "变更含暂不支持的 Git 文件类型。")
-            files.append(ChangedFile(path=name, status=status, binary=name in binaries))
+            files.append(ChangedFile(path=name, previous_path=previous, status=status, binary=name in binaries))
         return files

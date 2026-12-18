@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Drawer } from 'antd';
 import {
@@ -6,13 +6,24 @@ import {
   MessageOutlined,
   SettingOutlined,
   FolderOutlined,
-  DownOutlined,
+  FolderOpenOutlined,
+  FolderViewOutlined,
+  InboxOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
   RightOutlined,
   MenuOutlined,
   ThunderboltOutlined,
   BarsOutlined,
+  CloudServerOutlined,
+  BarChartOutlined,
+  AuditOutlined,
+  RobotOutlined,
+  FileDoneOutlined,
 } from '@ant-design/icons';
+import { useWorkerNode } from '../hooks/useWorkerNode';
 import { ThemeToggle } from '../theme';
+import './WorkspaceNavigation.css';
 import { Link, NavLink, useLocation, useMatch } from 'react-router';
 import {
   errorMessage,
@@ -39,12 +50,14 @@ function ProjectGroup({
   onNavigate: () => void; // 手机导航后关闭抽屉，不改变草稿。
 }) {
   const [expanded, setExpanded] = useState(selected); // 当前会话所属组默认展开。
+  const listId = useId(); // 桌面和抽屉可能同时挂载同一项目，分别绑定各自的会话列表。
   useEffect(
     /* 切换到该项目或重载该会话时自动展开所属组。 */ () => {
       if (selected) setExpanded(true);
     },
     [selected],
   );
+  const viewer = useWorkerNode()?.role === 'viewer';
   const query = useQuery({
     queryKey: ['conversations', { projectId: project.id, limit: 5 }],
     queryFn: /* 项目身份筛选发生在后端。 */ ({ signal }) =>
@@ -60,10 +73,10 @@ function ProjectGroup({
           className="project-expand"
           aria-label={(expanded ? '收起' : '展开') + project.label + '的会话'}
           aria-expanded={expanded}
-          aria-controls={'project-conversations-' + project.id}
+          aria-controls={expanded ? listId : undefined}
           onClick={/* 展开只读取会话，不自动选择或发送。 */ () => setExpanded(!expanded)}
         >
-          {expanded ? <DownOutlined /> : <RightOutlined />}
+          <RightOutlined aria-hidden />
         </button>
         <NavLink
           aria-label={'打开项目：' + project.label}
@@ -71,20 +84,20 @@ function ProjectGroup({
           onClick={onNavigate}
           title={project.path}
         >
-          <FolderOutlined />
+          {expanded ? <FolderOpenOutlined aria-hidden /> : <FolderOutlined aria-hidden />}
           <span>{project.label}</span>
         </NavLink>
-        <Link
+        {!viewer && <Link
           to={'/runs?project=' + encodeURIComponent(project.id) + '&new=1'}
           className="project-new"
           aria-label={'在' + project.label + '中新建对话'}
           onClick={onNavigate}
         >
           <PlusOutlined />
-        </Link>
+        </Link>}
       </div>
       {expanded && (
-        <div id={'project-conversations-' + project.id} className="sidebar-project-conversations">
+        <div id={listId} className="sidebar-project-conversations">
           {query.error && (
             <p className="sidebar-query-error" role="status">
               {errorMessage(query.error)}
@@ -132,7 +145,10 @@ function ProjectGroup({
 }
 
 /** 桌面与手机共用相同的项目/会话树；只读查询复用详情页已有缓存。 */
-function NavigationContent({ onNavigate }: { onNavigate: () => void }) {
+function NavigationContent({ onNavigate, onBrowse }: {
+  onNavigate: () => void; // 导航成功后只收起手机菜单。
+  onBrowse?: () => void; // 桌面侧栏缩窄后可直接打开项目树，移动抽屉不重复渲染。
+}) {
   const location = useLocation();
   const projectRoute = useMatch('/projects/:projectId');
   const runRoute = useMatch('/runs/:runId');
@@ -156,6 +172,9 @@ function NavigationContent({ onNavigate }: { onNavigate: () => void }) {
     enabled: !!runRoute && !!sessionId,
     retry: false,
   });
+  const params = new URLSearchParams(location.search);
+  const history = location.pathname === '/runs' && params.get('view') === 'history';
+  const ungrouped = history && params.get('group') === 'ungrouped';
   const activeProject =
     projectRoute?.params.projectId ||
     (runRoute
@@ -166,40 +185,54 @@ function NavigationContent({ onNavigate }: { onNavigate: () => void }) {
   return (
     <div className="workspace-nav-content">
       <nav className="workspace-nav-links" aria-label="主导航">
-        <NavLink
+        <NavLink title="全局助手" to="/assistant" onClick={onNavigate}>
+          <RobotOutlined aria-hidden /><span>全局助手</span>
+        </NavLink>
+        <Link title="我的工单" to="/issues" onClick={onNavigate}
+          aria-current={location.pathname.startsWith('/issues') && new URLSearchParams(location.search).get('stage') !== '待我审阅' ? 'page' : undefined}>
+          <AuditOutlined aria-hidden /><span>我的工单</span>
+        </Link>
+        <Link title="待我审阅" to="/issues?stage=待我审阅" onClick={onNavigate}
+          aria-current={location.pathname.startsWith('/issues') && new URLSearchParams(location.search).get('stage') === '待我审阅' ? 'page' : undefined}>
+          <FileDoneOutlined aria-hidden /><span>待我审阅</span>
+        </Link>
+        <NavLink title="项目管理" to="/projects" onClick={onNavigate}>
+          <FolderOutlined aria-hidden /><span>项目管理</span>
+        </NavLink>
+        {options.data?.node?.role !== 'viewer' && <Link
           to="/runs?new=1"
           aria-label="新建对话"
-          end
+          title="新建对话"
           onClick={onNavigate}
-          className={
-            /* 只在新建页面高亮。 */ ({ isActive }) =>
-              isActive && !location.search.includes('view=history') ? 'active' : ''
-          }
+          className="nav-conversation"
+          aria-current={location.pathname === '/runs' && !history ? 'page' : undefined}
         >
           <PlusOutlined />
           <span>新建对话</span>
-        </NavLink>
-        <NavLink
+        </Link>}
+        <Link
           to="/runs?view=history"
-          aria-label="全部会话"
+          aria-label="全部会话" title="全部会话"
           onClick={onNavigate}
-          className={
-            /* 相同路径按query区分新建与全部会话。 */ ({ isActive }) =>
-              isActive && location.search.includes('view=history') ? 'active' : ''
-          }
+          aria-current={history && !ungrouped ? 'page' : undefined}
         >
           <MessageOutlined />
           <span>全部会话</span>
-        </NavLink>
+        </Link>
       </nav>
+      {onBrowse && (
+        <button type="button" className="sidebar-browse" onClick={onBrowse}
+          title="浏览项目" aria-label="浏览项目"><FolderViewOutlined aria-hidden /></button>
+      )}
       <div className="sidebar-projects">
         <div className="sidebar-projects-title">项目</div>
         <Link
           className="sidebar-ungrouped"
+          aria-current={ungrouped ? 'page' : undefined}
           to="/runs?view=history&group=ungrouped"
           onClick={onNavigate}
         >
-          未分组
+          <InboxOutlined aria-hidden />未分组
         </Link>
         {options.error && <p className="sidebar-query-error">无法刷新项目列表</p>}
         {options.data ? (
@@ -216,7 +249,7 @@ function NavigationContent({ onNavigate }: { onNavigate: () => void }) {
               ),
             )
           ) : (
-            <p className="sidebar-empty">在首页新建项目并绑定文件夹。</p>
+            <p className="sidebar-empty">在项目管理中绑定文件夹。</p>
           )
         ) : (
           <p className="sidebar-empty">读取项目…</p>
@@ -224,19 +257,23 @@ function NavigationContent({ onNavigate }: { onNavigate: () => void }) {
       </div>
       <nav className="workspace-nav-links sidebar-settings" aria-label="运行与设置">
         <QueueLink onNavigate={onNavigate} />
-        <NavLink to="/evaluations" onClick={onNavigate}>
-          <BarsOutlined />
-          <span>评测</span>
-        </NavLink>
-        <NavLink to="/automations" onClick={onNavigate}>
-          <ThunderboltOutlined />
+        {options.data?.node && <NavLink title={'执行节点 ' + options.data.node.id} to="/settings#node" onClick={onNavigate}>
+          <CloudServerOutlined aria-hidden />
+          <span>{options.data.node.id} · {options.error ? '连接中断' : options.data.node.role === 'viewer' ? '只读' : '托管'}</span>
+        </NavLink>}
+        {!options.data?.node && <NavLink title="实验与评测" to="/evaluations" onClick={onNavigate}>
+          <BarChartOutlined aria-hidden />
+          <span>实验与评测</span>
+        </NavLink>}
+        {options.data?.node?.role !== 'viewer' && <NavLink title="自动化" to="/automations" onClick={onNavigate}>
+          <ThunderboltOutlined aria-hidden />
           <span>自动化</span>
-        </NavLink>
+        </NavLink>}
+        {!options.data?.node && <NavLink title="系统设置" to="/settings" onClick={onNavigate}>
+          <SettingOutlined aria-hidden />
+          <span>系统设置</span>
+        </NavLink>}
         <ThemeToggle />
-        <NavLink to="/settings" onClick={onNavigate}>
-          <SettingOutlined />
-          <span>运行配置</span>
-        </NavLink>
       </nav>
     </div>
   );
@@ -255,10 +292,12 @@ function QueueLink({ onNavigate }: { onNavigate: () => void }) {
       /* 已完成、失败或取消的作业不占用侧栏计数。 */ (job) => isPendingJob(job.status),
     ).length || 0;
   const paused = queue.data?.paused;
+  const label = '运行队列' + (paused ? '，已暂停' : '') + (count ? `，${count} 项未结束` : ''); // 收起侧栏后悬停仍能获取暂停和数量。
   return (
     <NavLink
       to="/jobs"
-      aria-label={'运行队列' + (paused ? '，已暂停' : '') + (count ? `，${count} 项未结束` : '')}
+      title={label}
+      aria-label={label}
       onClick={onNavigate}
     >
       <BarsOutlined />
@@ -278,9 +317,30 @@ function QueueLink({ onNavigate }: { onNavigate: () => void }) {
   );
 }
 
+/** 返回本机上次的侧栏偏好。禁用存储或首次访问时默认展开，保留项目上下文。 */
+function readCompactNavigation(): boolean {
+  try {
+    return localStorage.getItem('harness.compactNavigation') === '1';
+  } catch {
+    return false;
+  }
+}
+
 /** 固定桌面侧栏与小屏抽屉；切换页面只关闭导航，不卸载运行或删除输入。 */
 export function WorkspaceNavigation() {
-  const [open, setOpen] = useState(false); // 手机抽屉的显示状态。
+  const viewer = useWorkerNode()?.role === 'viewer';
+  const [open, setOpen] = useState(false); // 手机或收起侧栏时的导航抽屉。
+  const [compact, setCompact] = useState(readCompactNavigation); // 仅桌面使用，保留会话及项目展开状态。
+
+  /** 切换桌面侧栏宽度，保存本地偏好。存储不可用时本窗口仍可切换。 */
+  function toggleNavigation(): void {
+    setCompact(!compact);
+    try {
+      localStorage.setItem('harness.compactNavigation', compact ? '0' : '1');
+    } catch {
+      // 浏览器阻止持久化时只保留内存状态。
+    }
+  }
   const location = useLocation();
   useEffect(
     /* 成功导航后收起抽屉，保留路由组件自己的草稿。 */ () => setOpen(false),
@@ -292,22 +352,29 @@ export function WorkspaceNavigation() {
   }
   return (
     <>
-      <aside className="app-sidebar" aria-label="项目与会话导航">
-        <Link to="/runs" className="brand" aria-label="Agent Harness 首页">
-          <span className="brand-symbol">
-            <ThunderboltOutlined />
-          </span>
-          <span>
-            Agent <strong>Harness</strong>
-          </span>
-        </Link>
-        <div className="desktop-navigation">
-          <NavigationContent onNavigate={close} />
+      <aside className="app-sidebar" data-compact={compact} aria-label="项目与会话导航">
+        <div className="brand-row">
+          <Link to="/issues" className="brand" aria-label="Agent Harness 首页">
+            <svg className="brand-symbol" aria-hidden="true" viewBox="0 0 36 36">
+              <rect width="36" height="36" rx="11" fill="currentColor" />
+              <path d="M8 8h5v8h10V8h5v20h-5v-8H13v8H8z" fill="var(--on-primary)" />
+              <path d="M15 16h6l-2 4h-6z" fill="currentColor" opacity=".34" />
+            </svg>
+            <span>Agent <strong>Harness</strong></span>
+          </Link>
+          <button type="button" className="sidebar-toggle" aria-expanded={!compact}
+            aria-label={compact ? '展开侧栏' : '收起侧栏'} title={compact ? '展开侧栏' : '收起侧栏'}
+            aria-controls="desktop-navigation" onClick={toggleNavigation}>
+            {compact ? <MenuUnfoldOutlined aria-hidden /> : <MenuFoldOutlined aria-hidden />}
+          </button>
+        </div>
+        <div className="desktop-navigation" id="desktop-navigation">
+          <NavigationContent onNavigate={close} onBrowse={/* 只查看项目，不离开当前页面。 */ () => setOpen(true)} />
         </div>
         <div className="sidebar-mobile-controls">
-          <Link to="/runs?new=1" aria-label="新建对话">
+          {!viewer && <Link to="/runs?new=1" aria-label="新建对话">
             <PlusOutlined />
-          </Link>
+          </Link>}
           <button
             type="button"
             aria-label="打开项目与会话导航"

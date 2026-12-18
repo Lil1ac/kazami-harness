@@ -23,6 +23,44 @@ export function formatContextBytes(bytes: number): string {
   return `${(bytes / 1024).toLocaleString('zh-CN', { maximumFractionDigits: 3 })} KiB`;
 }
 
+/** 上下文变换来自持久化动作，归档文件读取结果和模型生成摘要是两类操作。 */
+const actionLabels: Record<string, string> = {
+  offload: '输出外置', mask: '旧结果遮蔽', summary: '结构化摘要', summary_failed: '摘要未采用',
+  scope_fold: '已完成子任务折叠', deduplicate: '重复输出折叠',
+};
+
+/** 将动作 kind 与可选触发原因 reason 合并为中文短句，未知原因不用于推断真实操作。 */
+export function contextActionLabel(kind: unknown, reason: unknown): string {
+  if (kind === 'offload' && reason === 'read_checkpoint') return '归档早期只读结果';
+  if (reason === 'input_budget') return '按输入预算缩减';
+  if (reason === 'command_excerpt') return '命令日志摘录';
+  return typeof kind === 'string' && Object.hasOwn(actionLabels, kind) ? actionLabels[kind] : '上下文变换';
+}
+
+/** 每个接纳的请求按最终投影拆成互斥来源，标签不采用模型或动态工具提供的名称。 */
+const sourceLabels: Record<string, string> = {
+  system: '系统消息', user: '用户与宿主消息', assistant: '助手消息', read_file: '文件读取',
+  search_files: '文件搜索', run_command: '命令回执', read_context: '原文回读',
+  other_tools: '其他工具', definitions: '工具定义', framing: 'JSON 外层结构',
+};
+
+/** 解析单次已接纳请求的 source_bytes。缺失、分类不全或计数异常时返回 null，避免误报总量。 */
+export function inputSources(value: unknown) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const sources = Object.entries(value);
+  if (sources.length !== Object.keys(sourceLabels).length) return null;
+  const rows: { label: string; bytes: number }[] = []; // 只展示该次请求实际非空的分类。
+  let total = 0;
+  for (const [key, bytes] of sources) {
+    if (!Object.hasOwn(sourceLabels, key) || !Number.isSafeInteger(bytes) || bytes < 0) return null;
+    if (bytes > 0) rows.push({ label: sourceLabels[key], bytes });
+    total += bytes;
+  }
+  if (!Number.isSafeInteger(total) || total === 0) return null;
+  rows.sort(/* 最大来源优先，便于定位当前输入的主要开销。 */ (a, b) => b.bytes - a.bytes);
+  return { total, rows };
+}
+
 /** 根据稳定原因码返回指令读取说明；未知码保持可见以便排查，不推断原因。 */
 export function instructionErrorLabel(code: string): string {
   return instructionErrors[code] ?? `项目指令加载失败（${code}）。`;

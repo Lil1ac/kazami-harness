@@ -1,0 +1,28 @@
+{
+  "batches": {
+    "formal": "5a43becf761e4bf5a6c167182050434176594253a10030525dd0c5f0804aa1fb",
+    "tickets": "1978a0a1c62d40c1db83674a27b71911f8031f6745c0d94685998717808a20cb"
+  },
+  "driver": {
+    ".runtime/baseline-v1/launch.cjs": "091e0adb6c05dfdc825d756cf1a6fc548627bea65fbd72941c8e4287f6ea95b7",
+    ".runtime/study-v5/ticket-plan.json": "a0f00d14b2650d37f17941eaccefa2cf906740ad7358451701e89f83459065c5",
+    "desktop/dist/native.js": "a9e5e43d2184263905e71c0b6ccef700eaaf4e93addbcecfaa7b850d751b895f",
+    "evals/baseline-v1/batches.py": "2bd184fbca0c02849d6cd1706e0c290966ca2c1183b75007fe8ecaac3cfbdb7d",
+    "evals/baseline-v1/dispatch.py": "763fa556ff01c7d2c9c9275245dd5cc6318cb3ccea2e0918db5f237ef14b75e6",
+    "evals/baseline-v1/preregistration.md": "a7d9c764febf9eec81815991d58fab1ef5f10b74f29d75c3be6def68e92bc48f",
+    "evals/baseline-v1/registry.py": "88c6b8b0ed6656b104b0d25659bc4f35574adee6f3e722a569ddd8889ff9581d",
+    "evals/baseline-v1/worker.py": "a04454e98fde3ac02d05c9f4a57d56df25028482c8418a73370f194a89a473c2",
+    "evals/study-v5/dispatch.py": "d05d52a73e1ef304260e467d81bd0de0ab87d71b5c3b12b27db8d1e92354ad50",
+    "evals/study-v5/materials.py": "c3687590e7967c37e54f6c0d6d374919fbb2711cee156000818864fabbcdd4ed",
+    "evals/study-v5/receipts.py": "c260d1c30cebddc02691185b6007f3801692431b6240c7f63881d730f3913cf6",
+    "evals/study-v5/registry.py": "a430c84e2b198bdbe8e1650682b4ecf40eba680d968a5642bf6bdfe711c85a81",
+    "evals/study-v5/ticket_prepare.py": "e04c8343320551523b2bbdb4925ecf03103c8005cd1d3fb97e048c0e79118696",
+    "evals/study-v5/ticket_receipts.py": "34fc3cbc128f9f5491c65b13d0e88611d021a41f3cb7a50a66f80656fa07d2ff",
+    "evals/study-v5/ticket_worker.py": "af288e69afa976db0b98ce06f11d53de9bc9e9976831c9a52702ddb1ce0aca59",
+    "evals/study-v5/worker.py": "9b8a63e2679579decc6a5bf36c5e63458ce0b461c22bcb4c888b010e5ec740b7",
+    "evals/versions/paired.py": "f9b2c23f5d4f7f3aa2b62d5af35bd6a52d2623616d2da226d985e50af9af44a1",
+    "evals/versions/paired_results.py": "d5d32a1951cc4404944fbfbc3d689d17657e0d8682e52388b944994793123b04",
+    "src/agent_harness/evaluation/study_versions.py": "a809c54b10a2b2a138eb02ac6a7b361affab3121162b26045324c31571089887"
+  },
+  "protocol": "bbc198978fac009f1f4a5d65b374d30a35c1a2ae04b1380c375f8f4e55c3f06b"
+}

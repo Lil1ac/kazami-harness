@@ -1,0 +1,13 @@
+{
+  "stage": "formal",
+  "sha": "3bf65eb851a7d17d379ffbff12c8133feaaec1787aa546361a9f00ebb1f5fddf",
+  "examples": 80,
+  "slots": 320,
+  "families": 33,
+  "strata": {
+    "real-bad": 30,
+    "real-pass": 30,
+    "control-pass": 10,
+    "control-bad": 10
+  }
+}

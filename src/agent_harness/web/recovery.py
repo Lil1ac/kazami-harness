@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 from pydantic import Field
 
 from agent_harness.execution.python import prepare_python_execution
+from agent_harness.issues.discovery import recovery_matches
 from agent_harness.projects import ProjectError
 from agent_harness.runtime.control import ControlStore
 from agent_harness.runtime.crash_recovery import inspect_crash
@@ -47,6 +48,7 @@ class CrashRecovery:
         try:
             history = RunStore.read(self.manager.runs_root, job["run_id"])
             manifest = history.manifest
+            from agent_harness.web.project_catalog import project_config
             identifier = manifest.run_id
             if job.get("stop_requested") or not manifest.crash_recovery or history.result is not None:
                 raise TaskError("recovery_unavailable", "这次运行没有可接续的崩溃检查点。")
@@ -64,6 +66,7 @@ class CrashRecovery:
             if workspace != Path(review.worktree) or identity != control["workspace_identity"]:
                 raise TaskError("recovery_workspace_changed", "工作树身份已变化，请核对原运行。")
             selected = next((item for item in self.manager.catalog.project_presets() if item.id == job["project_id"]), None)
+            self.queue.check_composition(manifest.composition, project_config(self.manager.run_config, selected))
             if (selected is None or selected.path.resolve() != Path(job["source_path"])
                     or source_policy(selected) != job["source_policy"]
                     or self.queue.scope(job) != job["resources"]):
@@ -74,7 +77,7 @@ class CrashRecovery:
                     or manifest.config.system_prompt != current.system_prompt
                     or manifest.config.hooks != current.hooks or current.hooks.rules
                     or current.hooks.project_enabled and (workspace / ".agents" / "hooks.toml").exists()
-                    or manifest.task.verifier != self.manager.project_verifier(selected, workspace)):
+                    or not recovery_matches(manifest.task, self.manager.project_verifier(selected, workspace))):
                 raise TaskError("recovery_policy_changed", "权限、Hook 或验收配置需要重新核对。")
             if manifest.task.python_execution != prepare_python_execution(
                 workspace, selected.python_paths, python_executable=selected.python_executable
@@ -142,7 +145,7 @@ class CrashRecovery:
             raise
         followup = FollowupRequest(request_id=request.request_id, prompt="继续中断的运行。请依据已核对的历史和当前工作树完成原任务。")
         job = {key: source[key] for key in ("session_id", "project_id", "source_path", "workspace_identity",
-                                           "model_versions", "memory_policy", "project_label", "source_policy", "resources")}
+                                           "model_versions", "memory_policy", "project_label", "source_policy", "resources", "composition")}
         job.update(id=request_id, status="queued", run_id=str(uuid4()), title=source["title"], created_at=now(),
                    recovery_from=identifier, recovery_revision=revision, digest=digest, error=None,
                    validation_status="unverified", execution_status=None,
@@ -164,6 +167,13 @@ class CrashRecovery:
                 raise TaskError("queue_full", "后台队列最多接纳一百个未结束请求。")
             source["recovery"] = {**summary, "state": "queued", "next_job_id": request_id, "next_run_id": job["run_id"]}
             queue.save(source, db)
+            if source["payload"].get("issue_snapshot"):
+                # 恢复轮按原签发版本统计，即使等待恢复期间该策略已回滚，也不能重取项目的现行版本。
+                job["guidance"] = source.get("guidance")
+                job["payload"]["issue_snapshot"] = source["payload"]["issue_snapshot"]
+                # 恢复结果会继承父段已有的返修数，统计全单预算时只计新增的尝试。
+                job["payload"]["inherited_repairs"] = source["payload"].get("inherited_repairs", 0)
+                self.manager.issue_book.bind(db, job)
             queue.save(job, db)
         queue.kick()
         return queue.public(job)

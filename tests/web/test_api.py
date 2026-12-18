@@ -3,9 +3,11 @@
 from tests.web.job_helpers import submit_run, submit_followup
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
+from hashlib import sha256
 import json
 from pathlib import Path
+import sqlite3
 import sys
 from typing import AsyncIterator
 from uuid import uuid4
@@ -226,6 +228,21 @@ def test_api_cancel_is_idempotent_and_keeps_unique_terminal(web_config: WebConfi
     asyncio.run(scenario())
 
 
+def empty_run_state(config: WebConfig) -> dict[str, str | None]:
+    """核验 config 的独立工程尚无作业，返回记录目录的相对路径及文件摘要，目录值为 None。
+
+    应用生命周期会初始化统一作业库。拒绝请求前后都要检查库内没有作业，且文件清单和内容不变。
+    只读打开已有库，数据库缺失、作业落盘或出现额外运行目录都会使测试失败。
+    """
+    root = config.project_dir / "records"
+    database = root / ".work" / "work.sqlite3"
+    assert set(root.iterdir()) == {database.parent}
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+        assert db.execute("SELECT count(*) FROM jobs").fetchone() == (0,)
+    return {path.relative_to(root).as_posix(): sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+            for path in root.rglob("*")}
+
+
 @pytest.mark.parametrize("payload", [
     {"workspace_id": "unknown"},
     {"verifier_id": "unknown"},
@@ -241,13 +258,13 @@ def test_invalid_submission_has_safe_error_and_no_record(web_config: WebConfig, 
     async def scenario():
         """提交非法字段或预置ID，并检查统一错误包装和记录根目录的零副作用。"""
         async with api_client(web_config) as (client, app):
+            before = empty_run_state(web_config)
             response = await submit_run(client, json={"prompt": "离线任务", "workspace_id": "sample", **payload})
             assert response.status_code in {400, 404, 422}
             assert set(response.json()) == {"error"}
             assert set(response.json()["error"]) >= {"code", "message"}
             assert SECRET not in response.text
-            root = web_config.project_dir / "records"
-            assert not root.exists() or not list(root.iterdir())
+            assert empty_run_state(web_config) == before
 
     asyncio.run(scenario())
 
@@ -259,12 +276,12 @@ def test_missing_key_is_rejected_before_record_creation(web_config: WebConfig, m
     async def scenario():
         """读取脱敏选项后尝试提交，再确认运行根目录没有任务文件。"""
         async with api_client(web_config) as (client, app):
+            before = empty_run_state(web_config)
             assert (await client.get("/api/options")).json()["model_providers"]["custom-fixture"]["key_configured"] is False
             response = await submit_run(client, json={"prompt": "离线任务", "workspace_id": "sample"})
             assert response.status_code in {400, 422, 503}
             assert response.json()["error"]["code"]
-            root = web_config.project_dir / "records"
-            assert not root.exists() or not list(root.iterdir())
+            assert empty_run_state(web_config) == before
 
     asyncio.run(scenario())
 
@@ -638,6 +655,7 @@ def test_cross_origin_or_foreign_host_cannot_create_task(web_config: WebConfig, 
     async def scenario():
         """逐一请求跨Origin、跨站标记和伪造Host，再用同源请求证明服务仍可用。"""
         async with api_client(web_config) as (client, app):
+            before = empty_run_state(web_config)
             for headers, status in [
                 ({"Origin": "https://untrusted.example"}, 403),
                 ({"Origin": "http://localhost", "Sec-Fetch-Site": "cross-site"}, 403),
@@ -646,8 +664,7 @@ def test_cross_origin_or_foreign_host_cannot_create_task(web_config: WebConfig, 
                 response = await submit_run(client, headers=headers, json={"prompt": "不应启动", "workspace_id": "sample"})
                 assert response.status_code == status
                 assert set(response.json()) == {"error"}
-                root = web_config.project_dir / "records"
-                assert not root.exists() or not list(root.iterdir())
+                assert empty_run_state(web_config) == before
             response = await submit_run(client, headers={"Origin": "http://localhost"}, json={"prompt": "同源请求", "workspace_id": "sample"})
             assert response.status_code == 202
             await finished(client, response.json()["run_id"])

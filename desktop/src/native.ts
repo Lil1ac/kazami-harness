@@ -25,6 +25,7 @@ export function externalUrl(url: string): string {
 
 /** Electron 主进程的原生能力；所有文件引用均来自后台已经核对的运行证据。 */
 export class NativeService {
+  private readonly forgeDirectory: string; // 按独立版本保存代码托管密文。
   private readonly modelCredentialDirectory: string; // 模型按供应商保存 safeStorage 密文。
   private readonly mcpCredentialDirectory: string; // 每个连接独立密文，不与模型密钥混用。
   private credentialWrite: Promise<void> = Promise.resolve(); // 串行保存，避免并发替换同一密文文件。
@@ -35,21 +36,22 @@ export class NativeService {
     dataDirectory: string,
     private readonly window: () => BrowserWindow | undefined,
   ) {
+    this.forgeDirectory = path.join(dataDirectory, "forge-credentials");
     this.modelCredentialDirectory = path.join(dataDirectory, "model-credentials");
     this.mcpCredentialDirectory = path.join(dataDirectory, "mcp-credentials");
   }
 
   /** 按 scope 和 key 返回独立的密文路径，拒绝未知供应商或非法连接标识。 */
-  private credentialPath(scope: "model" | "mcp", key: string): string {
+  private credentialPath(scope: "model" | "mcp" | "forge", key: string): string {
     const valid = scope === "model"
       ? /^custom-[a-z0-9][a-z0-9-]{0,31}-[a-f0-9]{64}$/.test(key)
       : /^[a-z][a-z0-9_-]{0,31}$/.test(key);
     if (!valid) throw new Error("凭据分区标识无效");
-    return path.join(scope === "model" ? this.modelCredentialDirectory : this.mcpCredentialDirectory, key + ".enc");
+    return path.join(scope === "model" ? this.modelCredentialDirectory : scope === "forge" ? this.forgeDirectory : this.mcpCredentialDirectory, key + ".enc");
   }
 
   /** 解密 scope 下的 key；未配置返回空字符串，加密不可用抛错。 */
-  async readCredential(scope: "model" | "mcp", key: string): Promise<string> {
+  async readCredential(scope: "model" | "mcp" | "forge", key: string): Promise<string> {
     const file = this.credentialPath(scope, key);
     const encrypted = await readOptional(file);
     if (!encrypted) return "";
@@ -65,7 +67,7 @@ export class NativeService {
   }
 
   /** 保存 secret 到 scope 下的 key；空字符串清除该分区，失败保留原值。 */
-  async writeCredential(scope: "model" | "mcp", key: string, secret: string): Promise<void> {
+  async writeCredential(scope: "model" | "mcp" | "forge", key: string, secret: string): Promise<void> {
     const file = this.credentialPath(scope, key);
     const operation = this.credentialWrite.then(
       /* 同一时刻只允许一个密文保存或删除操作。 */ async () => {
@@ -93,6 +95,8 @@ export class NativeService {
     switch (request.method) {
       case "notification.show": {
         const id = textParameter(parameters, "id", 36);
+        const issueId = parameters.issue_id == null ? null : textParameter(parameters, "issue_id", 36);
+        if (issueId && !/^[0-9a-f-]{36}$/.test(issueId)) throw new Error("工单引用无效");
         const jobId = parameters.job_id == null ? null : textParameter(parameters, "job_id", 36);
         if (!/^[0-9a-f-]{36}$/.test(id) || (jobId !== null && !/^[0-9a-f-]{36}$/.test(jobId)))
           throw new Error("通知引用无效");
@@ -103,7 +107,7 @@ export class NativeService {
           const window = this.window();
           window?.show();
           window?.focus();
-          window?.webContents.send("desktop:automation-notification", { id, jobId });
+          window?.webContents.send("desktop:automation-notification", { id, jobId, issueId });
         });
         notice.on("close", /* 仅清理本次引用，较新同编号弹窗不受影响。 */ () => {
           if (this.notifications.get(id) === notice) this.notifications.delete(id);
@@ -124,6 +128,11 @@ export class NativeService {
         return await this.readCredential("model", textParameter(parameters, "provider", 112));
       case "credential.write":
         await this.writeCredential("model", textParameter(parameters, "provider", 112), textParameter(parameters, "secret", 2560));
+        return null;
+      case "forge.credential.read":
+        return await this.readCredential("forge", textParameter(parameters, "key", 32));
+      case "forge.credential.write":
+        await this.writeCredential("forge", textParameter(parameters, "key", 32), textParameter(parameters, "secret", 2560));
         return null;
       case "mcp.credential.read":
         return await this.readCredential("mcp", textParameter(parameters, "key", 32));

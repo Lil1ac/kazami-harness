@@ -1,0 +1,24 @@
+{
+  "base": "81d5d0df25ce1be4e1efb5cb121ead1825e088d5eda3a1609bd2755ea90598b7",
+  "candidate": "8791a56e27a8e99f5ded049867fb3bb5e1118d2402f3f4dc3868b2b4ffac87f6",
+  "changes": {
+    "src/agent_harness/evaluation/behavior_pair.py": {
+      "after": "b0e6ba9ad77d703b66d0845c7cb23b153bfa0b765926aa1e083fff318e4407f0",
+      "before": null
+    },
+    "src/agent_harness/evaluation/engine.py": {
+      "after": "0c61c3b2bbd8ece50ebf4eabc1396588cfe021b00dec5c3907127cef8448a64b",
+      "before": "e0612fbee400ba06fa5dc220f2ad58c1a3f0824d95935ee59800cf6f39b9c214"
+    },
+    "src/agent_harness/evaluation/repository.py": {
+      "after": "cb32472ca8451cd85775ec22e97f23f6878c5e1502f059562ac52feffe551ea5",
+      "before": "a0674e856bfcddcb9b05bf5ffeeb1b40ad1153f7e939bae997eb515761efa1d9"
+    },
+    "src/agent_harness/evaluation/reproduction.py": {
+      "after": "cd7646ac9d0fd36ed34d2a562b6d584544f1487316f94c47ced9404cdd518d2d",
+      "before": "b4c747c49773be65cbe8edd7872dd2c74f4270423aef1054e113e6c57eb56e5b"
+    }
+  },
+  "files": 234,
+  "integration": "0b825a2a231037e6735a48f49d95b3f68937cd032fee30a1d476038775a79006"
+}

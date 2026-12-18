@@ -90,6 +90,8 @@ class Component:
     after: tuple[str, ...] = ()  # 此角色中必须已装配且位置更早的组件。
     reads: frozenset[str] = frozenset()  # 此阶段要求已经建立的事实。
     writes: frozenset[str] = frozenset()  # 此阶段允许更新或提供的事实。
+    after_if_present: tuple[str, ...] = ()  # 可选能力在本角色生效时须先执行，缺席时无需占位组件。
+    before: tuple[str, ...] = ()  # 同阶段必须在这些组件之前执行，供扩展在输入投影前修改原始消息。
 
 
 # 阶段入口自带的事实及允许的输出。工作区写入只允许在验收之前和独立验收中。
@@ -110,8 +112,8 @@ CONTRACTS = {
 class Pipeline:
     """校验装配与决定，再按登记顺序执行当前角色的阶段组件。"""
 
-    def __init__(self, components: Iterable[Component], required: Iterable[Component], role: Role):
-        """为 role 校验已排序 components；required 必须原样装配，声明无效时抛 ValueError。"""
+    def __init__(self, components: Iterable[Component], required: Iterable[Component], role: Role, owners: dict[str, str]):
+        """为 role 校验已排序 components；required 必须原样装配，owners 给出贡献来源；无效时抛 ValueError。"""
         entries, required = tuple(components), tuple(required)
         names = {item.name for item in entries}
         if len(names) != len(entries):
@@ -120,6 +122,7 @@ class Pipeline:
             if role in item.roles and not any(entry is item for entry in entries):
                 raise ValueError(f"缺少必需的生命周期组件 {item.name}")
         self.stages: dict[Stage, list[Component]] = {stage: [] for stage in Stage}  # 本角色的有序阶段表。
+        self.owners = dict(owners)  # 组件名对应已冻结的插件 ID，历史诊断无需根据 Python 模块路径猜测。
         self._finish_sources = tuple(item for item in required if item.stage == Stage.START and role in item.roles)  # 可接续已有候选的宿主组件。
         seen: set[str] = set()
         for stage, (initial, outputs) in CONTRACTS.items():
@@ -153,7 +156,7 @@ class Pipeline:
         decision: Decision = Proceed()
         try:
             for item in self.stages[stage]:
-                entry = {"name": item.name, "source": item.run.__module__, "outcome": "interrupted"}
+                entry = {"name": item.name, "source": self.owners[item.name], "outcome": "interrupted"}
                 trace.append(entry)
                 decision = await item.run(session)
                 if not isinstance(decision, (Proceed, Replan, Wait, Finish, Abort)):

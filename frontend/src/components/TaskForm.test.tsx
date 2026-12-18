@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { ConfigDraftProvider } from '../config';
-import { createProject, createRun, openProject, pickProject } from '../api';
+import { createProject, createRun, openProject, pickProject, understandIssue } from '../api';
 import { makeRun, options, projectOption } from '../test/fixtures';
 import { makeJob } from '../test/fixtures';
 import { TaskForm } from './TaskForm';
@@ -14,6 +14,7 @@ vi.mock(
   '../api',
   /* 所有目录选择和任务请求只模拟HTTP边界。 */ () => ({
     createRun: vi.fn(),
+    understandIssue: vi.fn(),
     createProject: vi.fn(),
     openProject: vi.fn(),
     pickProject: vi.fn(),
@@ -37,8 +38,11 @@ const gitProject: LocalProjectOption = {
 
 it('新会话可选择同一服务商登记的第二个模型', async () => {
   // 界面选择与请求保持一致，凭据仅用于决定是否可发送。
-  setup();
+  const gateway = options.model_providers['custom-fixture'];
+  setup({ model_providers: { 'custom-fixture': { ...gateway, models: [...gateway.models, 'vectors', 'new-id'],
+    model_kinds: { vectors: 'embedding', 'new-id': 'unknown' } } } });
   fireEvent.mouseDown(screen.getByRole('combobox', { name: '会话模型' }));
+  expect(screen.queryByRole('option', { name: /vectors|new-id/ })).not.toBeInTheDocument();
   fireEvent.click(await screen.findByRole('option', { name: '测试网关 · offline-custom' }));
   fireEvent.change(screen.getByLabelText('任务描述'), { target: { value: '使用第二个模型检查测试项目' } });
   fireEvent.click(screen.getByRole('button', { name: '开始执行' }));
@@ -106,6 +110,105 @@ beforeEach(
   },
 );
 
+it('普通工单一键提交，澄清完成前不建单，无配置也启用自动返修', async () => {
+  // 模拟两次提取，检查用户补充、项目与选择的模型一起送入理解环节。
+  setup({ recent_projects: [gitProject] });
+  vi.mocked(understandIssue).mockResolvedValueOnce({ draft: null, questions: ['哪个动作后库存有误？'] })
+    .mockResolvedValueOnce({ draft: { verification_mode: 'standard', actual: '取消后库存未恢复',
+      expected: '恢复库存', steps: '', criteria: [{ id: 'case-1', text: '恢复库存', checks: [] }] }, questions: [] });
+  fireEvent.click(screen.getByText('修复工单'));
+  fireEvent.click(screen.getByText(/高级设置/));
+  expect(screen.getByRole('checkbox', { name: '构建或测试失败自动返修（最多 2 次）' })).toBeChecked();
+  const input = screen.getByLabelText('工单原文');
+  fireEvent.change(input, { target: { value: '库存有误' } });
+  fireEvent.click(screen.getByRole('button', { name: '开始执行' }));
+  expect(await screen.findByText('哪个动作后库存有误？')).toBeInTheDocument();
+  expect(createRun).not.toHaveBeenCalled();
+  expect(screen.queryByLabelText('绑定检查 1')).not.toBeInTheDocument();
+  fireEvent.change(input, { target: { value: '库存有误，取消订单后没有恢复' } });
+  fireEvent.click(screen.getByRole('button', { name: '开始执行' }));
+  await waitFor(/* 仅在模型理解明确后投递一次。 */ () => expect(createRun).toHaveBeenCalledOnce());
+  expect(vi.mocked(understandIssue).mock.calls[1][0]).toMatchObject({
+    description: '库存有误，取消订单后没有恢复', project_id: gitProject.id,
+    verification_mode: 'standard', model: { provider: expect.any(String) },
+  });
+  expect(vi.mocked(createRun).mock.calls[0][0]).toMatchObject({
+    execution_mode: 'isolated', config: { auto_repair: true },
+    issue: { verification_mode: 'standard', expected: '恢复库存', criteria: [{ checks: [] }] },
+  });
+});
+
+it('重新提取后出现追问时不会投递旧草稿', async () => {
+  // 重新理解发现关键信息不足，旧条件不应绕过追问。
+  setup({ recent_projects: [gitProject] });
+  vi.mocked(understandIssue)
+    .mockResolvedValueOnce({ questions: [], draft: { verification_mode: 'standard', actual: '库存未更新',
+      expected: '增加库存', steps: '', criteria: [{ id: 'add', text: '增加库存', checks: [] }] } })
+    .mockResolvedValue({ questions: ['是扣减还是返还？'], draft: null });
+  fireEvent.click(screen.getByText('修复工单'));
+  fireEvent.change(screen.getByLabelText('工单原文'), { target: { value: '库存未更新' } });
+  expect(screen.getByRole('button', { name: '智能提取' })).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: '智能提取' }));
+  expect(understandIssue).toHaveBeenCalledOnce();
+  fireEvent.click(await screen.findByRole('button', { name: '重新提取' }, { timeout: 5000 }));
+  expect(await screen.findByText('是扣减还是返还？')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '开始执行' }));
+  await waitFor(/* 沿用本次原文重新提取。 */ () => expect(understandIssue).toHaveBeenCalledTimes(3));
+  expect(createRun).not.toHaveBeenCalled();
+});
+
+it('粘贴工单后逐项绑定登记命令，移除冗余条件后仅提交隔离工作树和检查名', async () => {
+  // 只触发 UI 交互，后端提交替身会拒绝实际运行。
+  const project = { ...gitProject, issue_commands: { 只读检查: 'python -m pytest tests/test_readonly.py', 编码检查: 'python check_utf8.py' } };
+  setup({ recent_projects: [project] });
+  const prompt = '实际表现：中文转义\n预期表现：显示中文\n复现步骤：打开后台\n受影响版本：v2.7\n已知约束：保留旧接口\n验收条件：\n1. 可编辑\n2. 只读';
+  fireEvent.change(screen.getByLabelText('任务描述'), { target: { value: prompt } });
+  fireEvent.click(screen.getByText('修复工单'));
+  vi.mocked(understandIssue).mockResolvedValueOnce({ questions: [], draft: {
+    verification_mode: 'strict', actual: '中文转义', expected: '显示中文', steps: '打开后台',
+    affected_version: 'v2.7', constraints: '保留旧接口',
+    criteria: [{ id: 'case-1', text: '可编辑', checks: [] }, { id: 'case-2', text: '只读', checks: [] }],
+  } });
+  fireEvent.click(screen.getByText('严格验收'));
+  fireEvent.click(screen.getByRole('button', { name: '智能提取' }));
+  expect(await screen.findByLabelText('复现步骤')).toHaveValue('打开后台');
+  expect(screen.getByLabelText('受影响版本')).toHaveValue('v2.7');
+  expect(screen.getByLabelText('已知约束')).toHaveValue('保留旧接口');
+  expect(screen.getByText(/不改变提交基线/)).toBeInTheDocument();
+  expect(screen.getByLabelText('验收条件 1')).toHaveValue('可编辑');
+  expect(screen.getByLabelText('验收条件 2')).toHaveValue('只读');
+  expect(screen.getByText('独立工作树')).toBeInTheDocument();
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: '绑定检查 2' }));
+  fireEvent.click(await screen.findByRole('option', { name: '只读检查' }));
+  fireEvent.click(screen.getByRole('option', { name: '编码检查' }));
+  fireEvent.click(screen.getByRole('button', { name: '移除条件 1' }));
+  fireEvent.click(screen.getByRole('button', { name: '开始执行' }));
+  await waitFor(/* 检查行携带稳定编号，argv 仅由服务端解析。 */ () =>
+    expect(createRun).toHaveBeenCalledWith(expect.objectContaining({
+      prompt, execution_mode: 'isolated', project_id: project.id,
+      issue: { verification_mode: 'strict', actual: '中文转义', expected: '显示中文', steps: '打开后台',
+        affected_version: 'v2.7', constraints: '保留旧接口',
+        criteria: [{ id: expect.any(String), text: '只读', checks: ['只读检查', '编码检查'] }] },
+    }), expect.any(String)));
+});
+
+it('未填预期时保持待澄清，打开项目设置后重新挂载可恢复草稿', () => {
+  // 不凭空推定预期状态，也不触发未获确认的检查。
+  const first = setup({ recent_projects: [gitProject] });
+  fireEvent.change(screen.getByLabelText('任务描述'), { target: { value: '偶尔连接失败' } });
+  fireEvent.click(screen.getByText('修复工单'));
+  fireEvent.click(screen.getByRole('button', { name: '手动编辑' }));
+  expect(screen.getByText('请补充预期表现')).toBeInTheDocument();
+  expect(screen.getByLabelText('受影响版本')).toHaveValue('');
+  expect(screen.getByLabelText('已知约束')).toHaveValue('');
+  expect(screen.getByRole('button', { name: '开始执行' })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('验收条件 1'), { target: { value: '连接成功' } });
+  first.unmount();
+  setup({ recent_projects: [gitProject] });
+  expect(screen.getByLabelText('验收条件 1')).toHaveValue('连接成功');
+  expect(createRun).not.toHaveBeenCalled();
+});
+
 it('新建项目确认绑定后才能发送，任务只引用登记编号', async () => {
   // 实际打开接口返回后采用真实目录，打开本身不提交任务。
   vi.mocked(pickProject).mockResolvedValue({
@@ -166,6 +269,22 @@ it('取消原生窗口保留当前项目和任务草稿', async () => {
   expect(localStorage.getItem('harness-selected-project')).toBe('mine');
   expect(screen.getByLabelText('任务描述')).toHaveValue('保留草稿');
   expect(createRun).not.toHaveBeenCalled();
+});
+
+it('首次打开项目失败后显示选择占位并保留任务草稿', async () => {
+  // 模拟后端重新核验目录失败，确保下拉框没有把试选的目录当成有效目标。
+  vi.mocked(openProject).mockRejectedValue(new Error('无法访问项目目录'));
+  const user = setup({ recent_projects: [folder] }, false);
+  fireEvent.change(screen.getByLabelText('任务描述'), { target: { value: '稍后继续' } });
+  await user.click(screen.getByRole('combobox', { name: '选择项目' }));
+  await user.click(screen.getByText(folder.label, { selector: 'strong' }));
+  await screen.findByText('无法访问项目目录');
+  const control = screen.getByRole('combobox', { name: '选择项目' }).closest('.project-select');
+  expect(control).toHaveTextContent('选择项目');
+  expect(control).not.toHaveTextContent(folder.label);
+  expect(screen.getByLabelText('任务描述')).toHaveValue('稍后继续');
+  expect(screen.getByRole('button', { name: '开始执行' })).toBeDisabled();
+  expect(localStorage.getItem('harness-selected-project')).toBeNull();
 });
 
 it('选择已有项目保留草稿并重置隔离执行与自动修复授权', async () => {

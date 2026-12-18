@@ -1,21 +1,31 @@
-/* 对话输入采用单一发送区；覆盖通用按钮布局，运行控制独立于表单。 */
+/* 同一表单保持文本焦点。待决定、暂停时只保留可预写的草稿。 */
 .conversation-composer .message-composer {
-  padding: 10px 12px;
-  border-color: var(--line);
-  border-radius: 16px;
-  box-shadow: none;
+  padding: 0 12px 12px;
 }
-.conversation-composer .message-composer:focus-within {
-  border-color: var(--strong-line);
-  box-shadow: 0 0 0 1px var(--line);
+.conversation-composer .message-composer > .execution-context {
+  margin: 0 -12px;
+  padding: 6px 16px;
+  border-radius: 15px 15px 0 0;
+  background: var(--raised);
 }
 .conversation-composer .message-composer textarea.ant-input {
-  padding: 4px 4px 10px;
-  min-height: 64px;
+  padding: 13px 5px 12px;
+  font-size: 15px;
+  line-height: 1.65;
+}
+.conversation-composer .message-composer[data-compact='true'] {
+  padding-block: 0;
+}
+.message-composer .composer-toolbar[hidden] {
+  display: none;
 }
 .conversation-composer .composer-toolbar {
-  gap: 4px;
-  flex-wrap: nowrap;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.message-composer .composer-toolbar .composer-notice {
+  flex-basis: 100%;
+  margin: 0 0 4px;
 }
 .composer-send-area {
   display: flex;
@@ -24,25 +34,65 @@
   margin-left: auto;
   min-width: 0;
 }
-.composer-delivery.ant-select {
-  width: 126px;
-  height: 30px;
-  font-size: 12px;
+.delivery-switch {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--raised);
+}
+.delivery-switch label {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 10px;
+  min-height: 30px;
+  line-height: 1.4;
+  border-radius: 8px;
   color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.delivery-switch input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+.delivery-switch label:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.delivery-switch label:hover {
+  color: var(--text);
+}
+.delivery-switch label:has(input:checked) {
+  background: var(--surface);
+  box-shadow: 0 1px 3px #16122b1c, inset 0 0 0 1px var(--line);
+  color: var(--accent);
+  font-weight: 600;
+}
+.delivery-switch label:has(input:disabled) {
+  cursor: not-allowed;
+  opacity: 0.75;
 }
 .composer-send-area .send-message.ant-btn {
-  height: 32px;
+  height: 36px;
   border-radius: 10px;
-  padding-inline: 11px;
-  font-size: 12px;
+  padding-inline: 14px;
+  font-size: 13px;
+  font-weight: 600;
   box-shadow: none;
 }
 .composer-settings-trigger.ant-btn {
-  height: 28px;
-  min-width: 28px;
-  padding-inline: 6px;
+  height: 32px;
+  min-width: 32px;
+  padding-inline: 7px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 14px;
 }
 .composer-settings {
   width: min(340px, calc(100vw - 64px));
@@ -55,14 +105,21 @@
 .composer-settings .skill-selector {
   margin: 0;
 }
+
+.composer-settings > label:has(.ant-select) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+}
 .composer-run-state {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 36px;
-  padding: 0 4px 6px;
-  font-size: 12px;
+  min-height: 40px;
+  padding: 0 4px 8px 9px;
+  font-size: 13px;
   color: var(--muted);
 }
 .composer-run-label,
@@ -75,55 +132,29 @@
 .composer-run-actions .ant-btn {
   color: var(--muted);
   font-size: 12px;
+  min-height: 30px;
+}
+.composer-run-actions .ant-btn[aria-label='停止当前执行'] {
+  color: var(--danger);
+  background: var(--danger-soft);
+  width: 30px;
+  border-radius: 50%;
+}
+.composer-run-actions .ant-btn[aria-label='恢复执行'] {
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding-inline: 12px;
 }
 .run-indicator {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   flex-shrink: 0;
   border-radius: 50%;
   background: var(--muted);
 }
 .run-indicator.is-active {
   background: var(--accent);
-}
-
-/* 会话只保留待处理入口，正文和决定在一个抽屉内阅读。 */
-.conversation-decision-entry {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 12px 0 0;
-  padding: 10px 12px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.decision-drawer .ant-drawer-body {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  overflow: hidden;
-  background: var(--surface);
-}
-
-.decision-feedback {
-  display: grid;
-  gap: 8px;
-  justify-items: start;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--line);
-}
-
-.decision-document {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: 0 clamp(14px, 3vw, 24px) 16px;
+  box-shadow: 0 0 0 4px var(--accent-soft);
 }
 
 .turn-delivery {
@@ -136,24 +167,25 @@
 .message-actions .turn-delivery button {
   color: var(--accent);
 }
-/* 小屏保留消息去向、权限和发送入口；将触控高度与视觉密度分开。 */
-@media (max-width: 600px) {
-  .conversation-composer .message-composer {
-    padding: 8px;
-    border-radius: 14px;
+.conversation-composer {
+  container-type: inline-size;
+}
+/* 分屏检查器也会挤窄输入区，按可用列宽调整，而非只依赖设备宽度。 */
+@container (max-width: 520px) {
+  .message-composer .composer-toolbar { gap: 4px; }
+  .composer-send-area:has(.delivery-switch) {
+    flex-basis: 100%;
+    justify-content: space-between;
   }
-  .conversation-composer .composer-toolbar {
-    flex-wrap: wrap;
-    gap: 2px;
-  }
-  .composer-send-area {
-    gap: 2px;
-  }
-  .composer-delivery.ant-select {
-    width: 120px;
-  }
+  .delivery-switch label { min-height: 34px; padding-inline: 7px; }
+  .composer-send-area .send-message.ant-btn { padding-inline: 10px; }
   .composer-settings-trigger.ant-btn,
   .composer-run-actions .ant-btn {
     height: 32px;
   }
+}
+@container (max-width: 360px) {
+  .delivery-switch label { padding-inline: 6px; }
+  .delivery-switch .anticon { display: none; }
+  .composer-send-area { gap: 4px; flex-wrap: wrap; }
 }

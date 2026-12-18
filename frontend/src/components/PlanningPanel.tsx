@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useState, type Dispatch, type SetStateAction } from 'react';
 import { Button, Input, Radio } from 'antd';
 import {
   ArrowRightOutlined,
@@ -6,12 +6,22 @@ import {
   DownOutlined,
   DownloadOutlined,
   EditOutlined,
+  QuestionCircleOutlined,
+  ProfileOutlined,
 } from '@ant-design/icons';
 import { MarkdownMessage } from './MarkdownMessage';
 import { planMarkdownUrl } from '../api';
 import type { HumanDecision, PlanRevision, PlanningState, UserInteraction } from '../types';
 import './PlanningPanel.css';
 import { ReviewFooter, ReviewHeading } from './ReviewSurface';
+
+/** 仅当前请求的输入。未放大时组件也可独立维护，切换请求通过 key 重建。 */
+interface ReviewInput {
+  answer: string; // 尚未提交的自由回答或计划反馈，初始为空。
+  editing: boolean; // 只有计划反馈使用，初始先阅读计划。
+}
+/** 会话提供跨视图的受控草稿；只读历史不提供这对状态。 */
+type ReviewDraft = [ReviewInput, Dispatch<SetStateAction<ReviewInput>>];
 
 const planLabels: Record<PlanRevision['status'], string> = {
   pending: '待批准',
@@ -112,13 +122,15 @@ function PlanCard({
     );
   return (
     <article className={`plan-card plan-card-${plan.status}`} aria-label={`计划 v${plan.version}`}>
-      <ReviewHeading title="实施计划" status={planLabels[plan.status]}>
+      <ReviewHeading title="实施计划" status={planLabels[plan.status]} icon={<ProfileOutlined aria-hidden />}>
         <span className="plan-version">v{plan.version}</span>
       </ReviewHeading>
       <h3 className="plan-title">{plan.title}</h3>
       <div className="plan-overview">
         <span className="plan-count" title="工作项执行进度；验收结论见本轮结果">
-          已完成 {completed} / {plan.steps.length} 步
+          {plan.status === 'pending'
+            ? `${plan.steps.length} 个步骤，${plan.scope.length} 项改动，${plan.verification.length} 项验收`
+            : `已完成 ${completed} / ${plan.steps.length} 步`}
         </span>
         <div className="plan-reading-actions">
           <a
@@ -176,15 +188,18 @@ function QuestionForm({
   request,
   disabled,
   onDecision,
+  draft,
 }: {
   request: UserInteraction; // 后端固定的问题及建议答案，不提供默认批准。
   disabled: boolean; // 活动运行或发送未确认期间锁定，防止改写已发答案。
   onDecision: (action: HumanDecision['action'], answer: string) => void; // 交给父级幂等发送器，组件不创建运行。
+  draft?: ReviewDraft; // 会话在原地与放大阅读之间切换时沿用同一答案。
 }) {
-  const [answer, setAnswer] = useState(''); // 当前问题的自由回答；切换请求时由父级 key 清空。
+  const local = useState<ReviewInput>({ answer: '', editing: false });
+  const [{ answer }, change] = draft ?? local;
   return (
     <div className="planning-question">
-      <div className="plan-eyebrow">需要你确认</div>
+      <ReviewHeading title="需要你确认" status="待回答" icon={<QuestionCircleOutlined aria-hidden />} />
       <MarkdownMessage text={request.question} />
       {!!request.options.length && (
         <Radio.Group
@@ -192,7 +207,8 @@ function QuestionForm({
           disabled={disabled}
           value={answer}
           onChange={
-            /* 选择只编辑答案，必须明确点击才发送。 */ (event) => setAnswer(event.target.value)
+            /* 选项填入下方编辑框，允许补充说明，仍需明确提交。 */ (event) =>
+              change({ answer: event.target.value, editing: false })
           }
           options={request.options.map(
             /* 建议项与自由输入共用同一答案正文。 */ (value) => ({ label: value, value }),
@@ -201,24 +217,17 @@ function QuestionForm({
       )}
       <Input.TextArea
         aria-label="回答问题"
-        placeholder="选择上方选项，或输入你的回答…"
+        placeholder={request.options.length ? '选择上方选项后可补充，或直接输入回答…' : '输入你的回答…'}
         disabled={disabled}
         value={answer}
         maxLength={8000}
         autoSize={{ minRows: 2, maxRows: 6 }}
         onChange={
-          /* 自由输入覆盖选择，不改变问题请求身份。 */ (event) => setAnswer(event.target.value)
+          /* 自由输入覆盖选择，不改变问题请求身份。 */ (event) =>
+            change({ answer: event.target.value, editing: false })
         }
       />
       <div className="plan-buttons">
-        <Button
-          type="primary"
-          icon={<ArrowRightOutlined aria-hidden="true" />}
-          disabled={disabled || !answer.trim()}
-          onClick={/* 问题回答永不转换成计划批准。 */ () => onDecision('answer', answer.trim())}
-        >
-          回答并继续
-        </Button>
         <Button
           type="text"
           disabled={disabled}
@@ -228,6 +237,14 @@ function QuestionForm({
           }
         >
           取消等待
+        </Button>
+        <Button
+          type="primary"
+          icon={<ArrowRightOutlined aria-hidden="true" />}
+          disabled={disabled || !answer.trim()}
+          onClick={/* 问题回答永不转换成计划批准。 */ () => onDecision('answer', answer.trim())}
+        >
+          回答并继续
         </Button>
       </div>
     </div>
@@ -239,13 +256,15 @@ function PlanDecisions({
   request,
   disabled,
   onDecision,
+  draft,
 }: {
   request: UserInteraction; // 必须是当前版本的待批准请求，父级核对后才渲染。
   disabled: boolean; // 发送期间及无法继续时禁用；不能靠展开表单绕过。
   onDecision: (action: HumanDecision['action'], answer: string) => void; // 由父级附加请求编号与版本并处理防重。
+  draft?: ReviewDraft; // 未提供时按本次请求单独保留草稿。
 }) {
-  const [editing, setEditing] = useState(false); // 修改表单按需展开，减少审阅时的无关输入。
-  const [answer, setAnswer] = useState(''); // 返回审阅后保留反馈草稿，但不自动发送。
+  const local = useState<ReviewInput>({ answer: '', editing: false });
+  const [{ editing, answer }, change] = draft ?? local;
   return (
     <ReviewFooter>
       {editing ? (
@@ -258,9 +277,17 @@ function PlanDecisions({
             value={answer}
             maxLength={8000}
             autoSize={{ minRows: 3, maxRows: 6 }}
-            onChange={/* 编辑反馈不会改变当前批准状态。 */ (event) => setAnswer(event.target.value)}
+            onChange={/* 编辑反馈不会改变当前批准状态。 */ (event) =>
+              change({ answer: event.target.value, editing: true })}
           />
           <div className="plan-buttons">
+            <Button
+              type="text"
+              disabled={disabled}
+              onClick={/* 返回只关闭编辑区，保留反馈。 */ () => change({ editing: false, answer })}
+            >
+              返回计划
+            </Button>
             <Button
               type="primary"
               disabled={disabled || !answer.trim()}
@@ -270,35 +297,10 @@ function PlanDecisions({
             >
               提交修改意见
             </Button>
-            <Button
-              type="text"
-              disabled={disabled}
-              onClick={/* 返回仅关闭编辑区，保留本次草稿且不发送。 */ () => setEditing(false)}
-            >
-              返回计划
-            </Button>
           </div>
         </>
       ) : (
         <div className="plan-buttons">
-          <Button
-            type="primary"
-            icon={<ArrowRightOutlined aria-hidden="true" />}
-            disabled={disabled}
-            onClick={
-              /* 批准绑定实际审阅版本，不接受普通文字猜测授权。 */ () =>
-                onDecision('approve', `批准执行计划 v${request.plan_version}`)
-            }
-          >
-            批准并执行
-          </Button>
-          <Button
-            icon={<EditOutlined aria-hidden="true" />}
-            disabled={disabled}
-            onClick={/* 打开编辑不是决定，不创建新运行。 */ () => setEditing(true)}
-          >
-            要求修改
-          </Button>
           <Button
             type="text"
             className="plan-reject"
@@ -309,6 +311,24 @@ function PlanDecisions({
             }
           >
             拒绝计划
+          </Button>
+          <Button
+            icon={<EditOutlined aria-hidden="true" />}
+            disabled={disabled}
+            onClick={/* 打开编辑区不创建新运行。 */ () => change({ editing: true, answer })}
+          >
+            要求修改
+          </Button>
+          <Button
+            type="primary"
+            icon={<ArrowRightOutlined aria-hidden="true" />}
+            disabled={disabled}
+            onClick={
+              /* 批准绑定实际审阅版本，不接受普通文字猜测授权。 */ () =>
+                onDecision('approve', `批准执行计划 v${request.plan_version}`)
+            }
+          >
+            批准并执行
           </Button>
         </div>
       )}
@@ -322,11 +342,13 @@ export function PlanningPanel({
   state,
   disabled = true,
   onDecision,
+  draft,
 }: {
   runId: string; // 当前规划快照所属运行，所有版本的导出都绑定该轮记录。
   state: PlanningState; // 宿主快照中的模式、版本、问题与用户决定，浏览器不修改。
   disabled?: boolean; // 仅最新轮且父级允许继续时传 false，默认禁止操作。
   onDecision?: (action: HumanDecision['action'], answer: string) => void; // 历史检查器不传，始终只读。
+  draft?: ReviewDraft; // 默认按当前请求在本地编辑，传入时在不同阅读位置共享。
 }) {
   const plan = state.plans.at(-1);
   const request = state.pending;
@@ -342,7 +364,9 @@ export function PlanningPanel({
       aria-label="规划与决策"
     >
       <div className="planning-document">
-        {plan && <PlanCard key={`${plan.version}:${plan.status}`} runId={runId} plan={plan} />}
+        {plan && request?.kind !== 'question' && (
+          <PlanCard key={`${plan.version}:${plan.status}`} runId={runId} plan={plan} />
+        )}
         {!plan && !request && (
           <p className="planning-placeholder" role="status">
             尚未提交计划 · {state.reason || '等待形成可审阅方案'}
@@ -355,6 +379,7 @@ export function PlanningPanel({
               request={request}
               disabled={disabled}
               onDecision={onDecision}
+              draft={draft}
             />
           ) : (
             <div className="planning-question">
@@ -362,6 +387,12 @@ export function PlanningPanel({
               <MarkdownMessage text={request.question} />
             </div>
           ))}
+        {plan && request?.kind === 'question' && (
+          <details className="plan-history">
+            <summary>相关计划 · {plan.title}</summary>
+            <PlanCard key={`${plan.version}:${plan.status}`} runId={runId} plan={plan} />
+          </details>
+        )}
         {state.plans.length > 1 && (
           <details className="plan-history">
             <summary>
@@ -412,6 +443,7 @@ export function PlanningPanel({
           request={request}
           disabled={disabled}
           onDecision={onDecision}
+          draft={draft}
         />
       )}
     </section>

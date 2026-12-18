@@ -1,0 +1,30 @@
+{
+  "archive": "81d5d0df25ce1be4e1efb5cb121ead1825e088d5eda3a1609bd2755ea90598b7",
+  "files": {
+    "src/agent_harness/runtime/agent.py": {
+      "after": "9a9a491021f5df459276c257897decebf922abc18da939472b3dce736fbf2e97",
+      "before": "3e57846b87aaacb090cbb1810a9500bb8633aa21fe2ac2cee16f7af5eb6c1e53"
+    },
+    "src/agent_harness/runtime/delivery_budget.py": {
+      "after": "e5f8396dcd1756b0c48f6d61c9ca596c89e0c86e701d60a5f08647f36a4b9446",
+      "before": null
+    },
+    "src/agent_harness/runtime/progress.py": {
+      "after": "e28379e2b2d0970c66810cc5d2343e2175f4638e2e67e0ad9d44f581039679b9",
+      "before": "374b1b7bd7caebc4e47b154d94f1dc91760d512a4ae72363397b2352c25d2e57"
+    },
+    "src/agent_harness/runtime/tool_batch.py": {
+      "after": "5e669dcc268540df2c69cbe5635721b251202a3c4fb9b4aae306848388ed3c15",
+      "before": "0ca710905cc4e749801186cdae244fb6e877db087cd07350a7f50c5be1e30c67"
+    },
+    "tests/runtime/test_delivery_budget.py": {
+      "after": "8f86dc355e50538ff44e7802422c614b43cf7ba0cc5c7bd0189b02553f35f9c0",
+      "before": null
+    },
+    "tests/runtime/test_progress.py": {
+      "after": "a9813c84052f0a43e4776f8c730bdaf4e51e47555cf7bd7fd085a29af62cd63f",
+      "before": "9975872afa48afd6a1dc36bf989e7756d69096a4ba204c80d5e13e1ec501e080"
+    }
+  },
+  "patch": "c6453f4dc328a40c2e1483c6a2898dd795e183a0172bbd8d2228d3b47593cd04"
+}

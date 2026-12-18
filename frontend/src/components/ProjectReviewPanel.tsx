@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { Alert, Button, Popconfirm, Tag } from 'antd';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { errorMessage, getProjectReview, reviewRun } from '../api';
-import type { ProjectReview, RunView } from '../types';
+import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { errorMessage, getIssueReview, getProjectReview, reviewRun } from '../api';
+import type { ProjectReview, RunIssue, RunView, ValidationStatus } from '../types';
+import { useWorkerNode } from '../hooks/useWorkerNode';
+import { IssueReviewPanel } from './IssueReviewPanel';
 import { reviewLabels } from '../format';
 import { FileChangesPanel } from './FileChangesPanel';
 import { IntegrationPanel } from './IntegrationPanel';
@@ -13,14 +15,29 @@ export function ProjectReviewPanel({
   project,
   active,
   parentRunId,
-  canManage,
+  canManage: latest,
+  issue,
+  projectTest,
 }: {
+  issue?: RunIssue | null; // 当前工单快照，普通对话无此字段。
+  projectTest?: ValidationStatus; // 公开项目回归状态，单独显示。
   project: ProjectReview; // 宿主保存的项目、提交、文件清单与人工决定。
   active: boolean; // 后台任务仍执行或正在整理补丁时为 true。
   canManage: boolean; // 仅会话最新轮可管理共享目录；历史轮只读取固定证据。
   parentRunId?: string | null; // 追加轮来源，用于说明累计差异并链接前轮证据。
 }) {
+  const viewer = useWorkerNode()?.role === 'viewer';
+  const canManage = latest && !viewer;
   const cache = useQueryClient();
+  const issueReview = useQuery({
+    queryKey: ['issue-review', project.run_id],
+    queryFn: /* 只读固定候选的验收记录。 */ ({ signal }) => getIssueReview(project.run_id, signal),
+    enabled: Boolean(issue && !active && project.snapshot_status === 'ready'),
+    refetchInterval: /* 页面重开时继续跟进已在运行的验收，不发第二个执行请求。 */ (query) =>
+      query.state.data?.checking ? 1500 : false,
+    retry: false,
+  });
+  const issueBusy = useIsMutating({ mutationKey: ['issue-action', project.run_id] }) > 0 || Boolean(issueReview.data?.checking);
   const [showIntegration, setShowIntegration] = useState(
     new URLSearchParams(window.location.search).has('integration'),
   ); // 后台作业深链接只展开固定记录，不重新投递。
@@ -63,9 +80,17 @@ export function ProjectReviewPanel({
       void cache.invalidateQueries({ queryKey: ['conversation'] });
     },
   });
-  const locked = !canManage || active || project.snapshot_status !== 'ready' || decision.isPending;
+  const locked = !canManage || active || project.snapshot_status !== 'ready' || decision.isPending || issueBusy;
   return (
     <section className="project-review" aria-labelledby="project-review-heading">
+      {issue && (
+        <IssueReviewPanel key={project.run_id} issue={issue} runId={project.run_id}
+          review={issueReview.data} busy={issueBusy} projectTest={projectTest}
+          readOnly={!canManage || active || decision.isPending || project.status === 'discarded' || project.snapshot_status !== 'ready'}
+          changed={Boolean(project.files.length && project.patch_available)} />
+      )}
+      {issueReview.error && <Alert type="error" title={errorMessage(issueReview.error)}
+        action={<Button onClick={/* 只重读审阅事实。 */ () => void issueReview.refetch()}>重试读取</Button>} />}
       <div className="section-heading">
         <div>
           <h2 id="project-review-heading">代码改动</h2>
@@ -165,7 +190,7 @@ export function ProjectReviewPanel({
         emptyLabel="相对基线没有代码改动"
       />
       {!canManage && (
-        <Alert showIcon type="info" title="历史轮次只读，请在最新一轮管理会话工作树。" />
+        <Alert showIcon type="info" title={viewer ? "只读连接可以查看固定代码和验收记录。" : "历史轮次只读，请在最新一轮管理会话工作树。"} />
       )}
       {project.status === 'discarded' ? (
         <Alert
@@ -205,7 +230,7 @@ export function ProjectReviewPanel({
           <span className="muted">保留只保存工作树与补丁，不会自动提交或合并。</span>
         </div>
       ) : null}
-      <Button
+      {!viewer && <Button
         disabled={active || project.snapshot_status !== 'ready'}
         onClick={
           /* 展开独立采纳流程，保留/丢弃的目录职责不变。 */ () =>
@@ -213,10 +238,11 @@ export function ProjectReviewPanel({
         }
       >
         {showIntegration ? '收起成果采纳' : '成果采纳与历史'}
-      </Button>
-      {showIntegration && (
+      </Button>}
+      {!viewer && showIntegration && (
         <IntegrationPanel
           runId={project.run_id}
+          issueBlocked={Boolean(issue && (!canManage || issueBusy || issueReview.data?.decision !== 'approve'))}
           sourceTest={
             cache.getQueryData<RunView>(['run', project.run_id])?.result.validation_status ||
             'unverified'

@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
 import { Alert, Checkbox, Empty, Skeleton, Tag } from 'antd';
-import { PushpinOutlined } from '@ant-design/icons';
+import { CommentOutlined, PushpinOutlined } from '@ant-design/icons';
 import { Link, useLocation } from 'react-router';
 import type { ConversationSummary } from '../types';
 import { dateTime } from '../format';
@@ -48,7 +48,7 @@ export function ConversationList({
       {loading && !items.length ? (
         <Skeleton active />
       ) : !items.length ? (
-        <Empty description="暂无会话" image={Empty.PRESENTED_IMAGE_SIMPLE} />
+        !error && <Empty description="暂无会话" image={Empty.PRESENTED_IMAGE_SIMPLE} />
       ) : (
         <ul className="start-run-list">
           {items.map(
@@ -89,8 +89,9 @@ export function ConversationList({
                     }
                   }
                 >
+                  <span className="conversation-symbol" aria-hidden="true"><CommentOutlined /></span>
                   <div className="start-run-title">
-                    <strong>
+                    <strong title={item.title}>
                       {item.management.pinned_at && <PushpinOutlined aria-label="已置顶" />}{' '}
                       {item.title}
                     </strong>

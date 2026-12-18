@@ -11,9 +11,10 @@
   max-height: 170px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 3px;
+  padding: 5px;
   border: 1px solid var(--line);
-  border-radius: 9px;
+  border-radius: 13px;
+  background: var(--raised);
 }
 .run-output-records > button {
   display: grid;
@@ -47,14 +48,29 @@
 .run-output-status[data-failed='true'] {
   color: var(--danger);
 }
-.run-output-records > button:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .run-output-records > button:hover { background: var(--hover); }
 }
 .run-output-records > button[aria-pressed='true'] {
-  background: var(--accent-soft);
+  background: var(--surface);
+  box-shadow: var(--shadow-panel);
+  font-weight: 600;
 }
 .run-output-records > button[aria-pressed='true'] > .anticon {
   color: var(--accent);
+}
+.run-output .panel-empty {
+  align-content: center;
+  gap: 14px;
+  font-size: 13px;
+  margin-block: 14px;
+}
+.run-output .panel-empty > .anticon {
+  padding: 14px;
+  border-radius: var(--radius-panel);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 24px;
 }
 .run-output-detail {
   display: grid;
@@ -109,9 +125,9 @@
   margin: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 11px 12px;
+  padding: 14px;
   border: 1px solid var(--line);
-  border-radius: 7px;
+  border-radius: 12px;
   background: var(--code-bg);
   color: var(--text);
   font-size: 12px;

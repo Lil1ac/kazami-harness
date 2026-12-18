@@ -19,7 +19,7 @@ from tests.helpers.serve_crash_recovery_fixture import AFTER, BEFORE, FIXTURE_PR
 
 
 def eventually(get, timeout: float = 12):
-    """轮询 get 直至返回真值。HTTP 启动期连接错误可重试，超时报告最后观测。"""
+    """轮询 get 至真值，返回最后一次有效观测。timeout 是秒数，默认 12，超时报告最后观测。"""
     limit = time.monotonic() + timeout
     value = None
     while time.monotonic() < limit:
@@ -51,7 +51,9 @@ def backend(root: Path, port: int):
              "--data-dir", str(root), "--port", str(port)],
             stdin=subprocess.DEVNULL, stdout=log, stderr=log,
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
-        with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=2, trust_env=False) as client:
+        # Docker 并行预检时 Git 磁盘竞争可能超过两秒，只放宽集成测试宿主的等待上限。
+        http_wait = 15 if os.environ.get("HARNESS_OFFLINE_SUITE") == "1" else 2
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=http_wait, trust_env=False) as client:
             try:
                 eventually(lambda: client.get("/api/jobs").is_success)
                 yield process, int(marker.read_text(encoding="ascii")), client
@@ -141,7 +143,7 @@ def test_real_crash_continues_once(tmp_path: Path, phase: str):
             job = client.get(f"/api/jobs/{child['id']}").raise_for_status().json()
             return job if job["status"] not in {"queued", "preparing", "running"} else None
 
-        result = eventually(settled)
+        result = eventually(settled, timeout=60 if os.environ.get("HARNESS_OFFLINE_SUITE") == "1" else 12)
         assert (result["status"], result["validation_status"]) == ("completed", "passed"), result
         assert old_log.read_bytes() == frozen
         new = client.get(f"/api/runs/{child['run_id']}").raise_for_status().json()
@@ -163,6 +165,43 @@ def test_real_crash_continues_once(tmp_path: Path, phase: str):
         assert entries(tmp_path / "runs" / child["run_id"] / "events.jsonl")[0]["seq"] == 1
         patch = client.get(f"/api/runs/{child['run_id']}/patch")
         assert patch.is_success and b"+status = 'recovered'" in patch.content
+
+
+def test_issue_crash_uses_frozen_suite_and_original_baseline(tmp_path: Path):
+    """在 tmp_path 的真实临时项目中，修前复现后中断模型，重启只运行候选回归并保留基线来源。"""
+    port = free_port()
+    (tmp_path / "issue-mode").touch()
+    (tmp_path / "arm.txt").write_text("model", encoding="utf-8")
+    with backend(tmp_path, port) as (process, pid, client):
+        task = {"project_id": "crash", "execution_mode": "isolated", "prompt": FIXTURE_PROMPT,
+                "issue": {"actual": "状态未更新", "expected": "显示 recovered",
+                          "criteria": [{"id": "status", "text": "状态更新为 recovered"}]}}
+        response = client.post("/api/jobs", json={"request_id": str(uuid4()), "create": task})
+        assert response.status_code == 202, response.text
+        eventually((tmp_path / "fault.json").exists, timeout=60)
+        terminate_backend(process, pid)
+        process.wait(timeout=10)
+    (tmp_path / "arm.txt").write_text("", encoding="utf-8")
+    with backend(tmp_path, port) as (_, _, client):
+        source = first_job(client)
+        checkpoint = source["recovery"]
+        assert checkpoint["state"] == "ready", checkpoint
+        child = client.post(f"/api/jobs/{source['id']}/recover", json={
+            "request_id": str(uuid4()), "expected_revision": checkpoint["revision"],
+        }).raise_for_status().json()
+        client.post("/api/queue/resume").raise_for_status()
+
+        def settled():
+            """轮询本用例的后继任务，返回完成记录或空值。"""
+            job = client.get(f"/api/jobs/{child['id']}").raise_for_status().json()
+            return job if job["status"] not in {"queued", "preparing", "running"} else None
+
+        job = eventually(settled, timeout=60)
+        assert job["status"] == "completed", job.get("error")
+        report = client.get(f"/api/runs/{job['run_id']}/issue/report").raise_for_status().json()
+        assert report["baseline_run"] == source["run_id"] and report["baseline"]["status"] == "failed"
+        assert report["regression"]["status"] == "passed" and report["can_approve"]
+        assert report["source"] == "discovered" and len(report["attempts"]) == 1
 
 
 def test_real_crash_keeps_unconfirmed_verifier_blocked(tmp_path: Path):

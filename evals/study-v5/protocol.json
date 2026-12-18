@@ -1,0 +1,101 @@
+{
+  "base": "8f16aa1b5169ebc43f3ac344175a171e0a698cb417d32ec520018f9b3e598a6f",
+  "cases": {
+    "ablation": [
+      "django__django-16661",
+      "sympy__sympy-23413",
+      "sphinx-doc__sphinx-8721",
+      "pytest-dev__pytest-10081",
+      "scikit-learn__scikit-learn-15100",
+      "sympy__sympy-16597"
+    ],
+    "dev": [
+      "django__django-16661",
+      "django__django-16145",
+      "sympy__sympy-23413",
+      "sphinx-doc__sphinx-8721",
+      "pytest-dev__pytest-10081",
+      "astropy__astropy-14365",
+      "scikit-learn__scikit-learn-15100",
+      "pydata__xarray-2905",
+      "pylint-dev__pylint-6903",
+      "matplotlib__matplotlib-24870",
+      "sympy__sympy-16597",
+      "sphinx-doc__sphinx-8459"
+    ],
+    "formal": [
+      "django__django-13128",
+      "pydata__xarray-7233",
+      "django__django-13417",
+      "django__django-16527",
+      "django__django-10973",
+      "django__django-11133",
+      "astropy__astropy-7671",
+      "django__django-16938",
+      "sympy__sympy-16886",
+      "django__django-15280",
+      "django__django-14140",
+      "scikit-learn__scikit-learn-25973",
+      "django__django-11964",
+      "sympy__sympy-12096",
+      "sphinx-doc__sphinx-7757",
+      "scikit-learn__scikit-learn-14894",
+      "django__django-14771",
+      "django__django-15098",
+      "django__django-16662",
+      "sphinx-doc__sphinx-9367",
+      "django__django-16595",
+      "django__django-11820",
+      "sympy__sympy-22080",
+      "pytest-dev__pytest-10051",
+      "sympy__sympy-20428",
+      "django__django-15930",
+      "sympy__sympy-15976",
+      "matplotlib__matplotlib-24177"
+    ],
+    "stability": [
+      "django__django-16938",
+      "scikit-learn__scikit-learn-14894",
+      "django__django-15098",
+      "sympy__sympy-22080"
+    ]
+  },
+  "context_limit_bytes": 262144,
+  "endpoint": "https://chat.ecnu.edu.cn/open/api/v1/chat/completions",
+  "generation_defaults": "provider",
+  "goal": "27df294750fe82444fc48ead1ba73a0e7e2b7156dd8fb94fc753706e6c81a2ac",
+  "hypotheses": "ac5047b40da95ba0b2f56906c26a9faa919f2acb731f664f10918a68f74c19bf",
+  "limits": {
+    "command_timeout_seconds": 30,
+    "max_http_attempts_per_turn": 1,
+    "max_model_turns": 60,
+    "max_tool_calls": 40,
+    "model_max_output_tokens": 4096,
+    "model_turn_timeout_seconds": 120,
+    "run_timeout_seconds": 1200
+  },
+  "max_calls": 15360,
+  "max_trials": 256,
+  "model": "ecnu-plus",
+  "packages": {
+    "fastapi": "0.148.0",
+    "httpx": "0.28.1",
+    "mini-swe-agent": "2.4.6",
+    "pydantic": "2.14.1"
+  },
+  "phases": {
+    "ablation": 48,
+    "calibration": 4,
+    "dev1": 24,
+    "dev2": 24,
+    "dev3": 24,
+    "formal": 108,
+    "tickets": 24
+  },
+  "python": "3.12.1 (tags/v3.12.1:2305ca5, Dec  7 2023, 22:03:25) [MSC v.1937 64 bit (AMD64)]",
+  "roster": "019322612565a4dc8ebc8a69a503ba4cf748722b62215e375543a1125ebd2a23",
+  "seed": 20261212,
+  "selection": "0c7930c6fd9dcdfa865f208d14cdbd11177fc8b1e04851fcb6f5e40164645b23",
+  "study": "study-v5",
+  "tickets": "b1df713b033ba5e421cd87fcca7652faea443fcb1d33fcb567fcee4940c3de12"
+}

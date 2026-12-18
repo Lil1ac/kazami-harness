@@ -1,38 +1,84 @@
 /* 设置的编辑、连接管理与桌面配置分开阅读，表单仍由同一宿主保存。 */
+.worker-projects {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  overflow-wrap: anywhere;
+}
 .settings-workspace {
-  max-width: 900px;
+  --settings-inset: clamp(18px, 2.4vw, 30px);
+  max-width: 1100px;
+  min-width: 0;
   margin-inline: auto;
+  container-type: inline-size;
 }
 
 .settings-workspace .settings-heading {
-  margin-bottom: 12px;
+  margin-bottom: 20px;
 }
 
-.settings-tabs > .ant-tabs-nav {
-  margin-bottom: 0;
+.settings-heading h1 { margin: 0; }
+
+/* 分类、表单与底部操作共享同一张工作面，避免每个字段再套独立边框。 */
+.settings-workspace .settings-tabs {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-panel);
 }
 
-.settings-tabs .ant-tabs-tab {
-  min-height: 44px;
+.settings-workspace:has(> .settings-save-bar) .settings-tabs {
+  border-bottom-width: 0;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
 }
+
+.settings-workspace .settings-tabs > .ant-tabs-nav {
+  margin: 0;
+  padding-inline: var(--settings-inset);
+}
+
+.settings-tabs > .ant-tabs-nav .ant-tabs-tab {
+  min-height: 56px;
+  padding-inline: 4px;
+  font-weight: 550;
+}
+
+.settings-tabs > .ant-tabs-nav .ant-tabs-tab-icon { font-size: 16px; }
 
 .settings-tab-body {
-  padding-top: 24px;
+  min-width: 0;
+  padding: var(--settings-inset);
 }
 
 .settings-primary {
   display: grid;
-  grid-template-columns: minmax(95px, 150px) minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: minmax(108px, 16%) minmax(0, 1fr);
+  gap: clamp(16px, 2vw, 30px);
   align-items: start;
-  padding: 0 0 20px;
-  margin-bottom: 20px;
+  padding: 0 0 24px;
+  margin-bottom: 22px;
   border-bottom: 1px solid var(--line);
 }
 
 .settings-primary > h2 {
-  margin: 3px 0 0;
-  font-size: 14px;
+  margin: 6px 0 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.settings-primary:last-child {
+  padding-bottom: 0;
+  margin-bottom: 0;
+  border: 0;
+}
+
+.settings-primary:has(+ .diagnostic-section) { margin-bottom: 0; }
+.settings-primary > * { min-width: 0; }
+
+.settings-primary .ant-select {
+  width: 100%;
+  max-width: 520px;
 }
 
 .settings-primary .ant-form-item,
@@ -51,8 +97,65 @@
 
 .settings-primary .tools-options {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
-  gap: 10px 16px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 180px), 1fr));
+  gap: 6px 14px;
+  width: 100%;
+}
+
+.settings-primary .tools-options .ant-checkbox-wrapper {
+  min-height: 50px;
+  min-width: 0;
+  padding: 6px 8px;
+  margin: 0;
+  align-items: center;
+  font-size: 13px;
+  border-radius: 9px;
+}
+
+.settings-primary .tools-options .ant-checkbox-wrapper:is(:hover, :focus-within) {
+  background: var(--raised);
+}
+.settings-primary .tools-options .ant-checkbox-wrapper > span:last-child {
+  padding-inline-end: 0;
+  min-width: 0;
+}
+
+.settings-tool {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-weight: 550;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.settings-tool code {
+  background: transparent;
+  padding: 0;
+  color: var(--muted);
+  font: 12px/1.5 var(--code);
+}
+
+.settings-tab-body > .diagnostic-section {
+  margin: 0;
+  padding: 0;
+}
+
+.settings-tab-body > .diagnostic-section > summary {
+  padding-block: 15px;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.settings-tab-body .diagnostic-section .compact-dl { margin: 0 0 14px; }
+.settings-tab-body .diagnostic-section .compact-dl ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 184px), 1fr));
+  gap: 4px 12px;
 }
 
 .settings-inline-notice,
@@ -62,18 +165,32 @@
   overflow-wrap: anywhere;
 }
 
-.settings-advanced .ant-collapse-item {
+.settings-advanced .ant-collapse-item:not(:last-child) {
   border-bottom: 1px solid var(--line);
 }
 
 .settings-advanced .ant-collapse-header {
-  padding-inline: 0 !important;
+  padding: 15px 0 !important;
+  font-weight: 600;
+}
+
+.settings-advanced .ant-collapse-header:hover,
+.settings-tab-body > .diagnostic-section > summary:hover {
+  color: var(--accent);
 }
 
 .settings-advanced .ant-collapse-body {
   padding: 0 0 18px !important;
 }
 
+.settings-advanced .ant-collapse-item:last-child .ant-collapse-body {
+  padding-bottom: 6px !important;
+}
+
+.settings-tab-body:has(.settings-advanced) {
+  padding-bottom: 12px;
+}
+.settings-advanced .limits-grid { gap: 14px; }
 .settings-role-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -88,9 +205,11 @@
   position: sticky;
   bottom: 0;
   z-index: 2;
-  margin-top: 22px;
-  padding-block: 12px;
-  background: var(--canvas);
+  padding: 16px var(--settings-inset);
+  border: 1px solid var(--line);
+  border-radius: 0 0 var(--radius-panel) var(--radius-panel);
+  background: color-mix(in srgb, var(--raised) 64%, var(--surface));
+  box-shadow: var(--shadow-panel);
 }
 
 .settings-save-row {
@@ -103,18 +222,45 @@
 
 .settings-save-row .settings-actions {
   margin: 0 0 0 auto;
+  gap: 10px;
 }
 
 .settings-save-scope {
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13px;
+}
+
+.settings-tab-body .model-services {
+  margin-bottom: 0;
+}
+
+.settings-tab-body .integration-list {
+  border-inline: 0;
+  border-radius: 0;
+}
+
+.settings-tab-body > .fg {
+  gap: 18px;
+}
+
+.settings-tab-body > .fg h2 {
+  font-size: 17px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.settings-data code {
+  padding: 12px 14px;
+  border-radius: 9px;
+  background: var(--code-bg);
+  font-family: var(--code);
 }
 
 .settings-save-bar > .ant-alert {
   margin-bottom: 10px;
 }
 
-@media (max-width: 600px) {
+@container (max-width: 660px) {
   .settings-primary,
   .settings-role-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -125,8 +271,27 @@
     margin-inline-start: 14px;
   }
 
+  .settings-tabs > .ant-tabs-nav .ant-tabs-tab-icon { display: none; }
+  .settings-tab-body { padding: 18px; }
+  .settings-tabs > .ant-tabs-nav .ant-tabs-tab { min-height: 48px; }
+  .settings-primary .tools-options {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 136px), 1fr));
+    gap: 6px 10px;
+  }
+  .settings-primary .tools-options .ant-checkbox-wrapper { padding-inline: 0; }
+  .settings-primary { margin-bottom: 16px; padding-bottom: 16px; }
+  .settings-primary > h2 { margin-top: 0; }
+  .settings-save-bar { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
   .settings-save-row .settings-actions {
     justify-content: flex-end;
     width: 100%;
   }
+}
+@container (max-width: 370px) {
+  .settings-save-row .settings-actions { gap: 8px; }
+  .settings-save-row .settings-actions .ant-btn { padding-inline: 10px; flex: 1 1 auto; font-size: 13px; }
+  .settings-save-row .settings-actions .ant-btn:not(.ant-btn-loading) .ant-btn-icon { display: none; }
+  .settings-tab-body { padding: 14px; }
+  .settings-tab-body .compact-dl > div { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .settings-tool code { font-size: 11px; }
 }

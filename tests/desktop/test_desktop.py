@@ -16,11 +16,11 @@ import time
 import httpx
 import pytest
 
-from agent_harness.config import ConfigurationError
+from agent_harness.config import ConfigurationError, load_config
 from agent_harness.context.builder import ContextBuilder
 from agent_harness.desktop.bridge import NativeBridge
 from agent_harness.desktop.host import DesktopHost
-from agent_harness.desktop.storage import DesktopRunSettings, PreferenceStore, resource_root
+from agent_harness.desktop.storage import DesktopPreferences, DesktopRunSettings, PreferenceStore, resource_root
 from agent_harness.schemas import PythonExecution, RunConfig, TaskSpec
 from agent_harness.storage.runs import RunStore
 from agent_harness.web.api import create_app
@@ -81,6 +81,23 @@ def test_public_settings_survive_restart_without_credentials(tmp_path: Path, mon
     with pytest.raises(ConfigurationError):
         PreferenceStore(tmp_path)
     assert store.path.read_text(encoding="utf-8") == "corrupt"
+
+
+def test_edited_preset_restores_current_default_and_roles() -> None:
+    """修改预设默认和角色模型用途后重建桌面配置，验证显式保存的任务选择仍优先。"""
+    base = load_config(overrides={"generation": {"thinking": "enabled", "reasoning_effort": "medium"},
+                                  "role_models": {"review": {"provider": "custom-ecnu", "requested_model": "ecnu-plus"}}})
+    definition = base.custom_providers["custom-ecnu"].model_dump()
+    definition.update(default_model="ecnu-max", models=["ecnu-plus"], model_kinds={"ecnu-plus": "unknown"})
+    preferences = DesktopPreferences(custom_providers={"custom-ecnu": definition})
+    updated = preferences.run_config(base)
+    assert updated.requested_model == "ecnu-max" and updated.role_models == {} and updated.generation.request_fields() == {}
+    preferences.config = DesktopRunSettings(provider="custom-ecnu", requested_model="ecnu-plus", tools=["read_file"],
+                                          limits={"max_model_turns": 2, "max_tool_calls": 3, "run_timeout_seconds": 20})
+    preferences.custom_providers["custom-ecnu"] = base.custom_providers["custom-ecnu"].model_copy(update={
+        "default_model": "ecnu-max", "models": ["ecnu-plus"], "model_kinds": {}})
+    saved = preferences.run_config(base)
+    assert saved.requested_model == "ecnu-plus" and saved.generation == base.generation
 
 
 def test_desktop_session_settings_and_native_credential_failures(tmp_path: Path) -> None:

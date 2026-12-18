@@ -2,18 +2,43 @@ import { Alert, Tag } from 'antd';
 import { useId } from 'react';
 import { Link } from 'react-router';
 import { CompressionActions } from './CompressionActions';
-import { formatContextBytes, instructionErrorLabel, instructionStatusLabels } from '../context';
-import type { ContextView } from '../types';
+import { formatContextBytes, inputSources, instructionErrorLabel, instructionStatusLabels } from '../context';
+import type { ContextView, RunEvent } from '../types';
 import { memoryPhaseLabels } from '../memory';
 import { MemoryBody, MemorySource } from './MemoryPanel';
 
-/** 从持久化聚合快照展示项目规则与最新输入检查；null 或旧接口缺省都保持“未记录”。 */
+/** 从 events 中仅展示当前轨迹最后一条已接纳请求的分类。无记录返回 null，不把被拒检查当成实际输入。 */
+function LatestInput({ events }: { events: RunEvent[] }) {
+  for (let i = events.length - 1; i >= 0; i--) {
+    if (events[i].type !== 'model_request_started') continue;
+    const { source_bytes, model_turn, purpose } = events[i].payload;
+    const sources = inputSources(source_bytes);
+    if (!sources || typeof model_turn !== 'number' || !Number.isSafeInteger(model_turn) || model_turn < 1) return null;
+    return (
+      <details className="context-action">
+        <summary>
+          第 {model_turn} 轮{purpose === 'summary' ? '摘要' : ''}请求的输入来源 · {formatContextBytes(sources.total)}
+        </summary>
+        <dl className="compact-dl">
+          {sources.rows.map(/* 每类显示精确字节，避免 KiB 舍入后无法加总。 */ ({ label, bytes }) => (
+            <div key={label}><dt>{label}</dt><dd>{bytes.toLocaleString('zh-CN')} 字节</dd></div>
+          ))}
+        </dl>
+      </details>
+    );
+  }
+  return null;
+}
+
+/** 规则和最新输入检查均来自持久化快照，当前事件窗口只补充具体请求的来源。 */
 export function ContextPanel({
   context,
   stopReason,
+  events = [],
 }: {
   context: ContextView | null | undefined; // 由 RunView 读取的完整证据，不从当前 SSE 窗口拼装。
   stopReason: string | null; // 真实运行结束原因；预算超限和指令错误分别解释。
+  events?: RunEvent[]; // 当前轨迹窗口，未提供时不展示输入来源。
 }) {
   const headingId = useId(); // 父上下文和多个子执行可以同时展开，标题引用必须各自唯一。
   if (!context)
@@ -23,9 +48,12 @@ export function ContextPanel({
         <p className="muted">
           未记录上下文数据。旧任务或尚未准备上下文的任务无法展示加载与输入大小。
         </p>
+        <LatestInput events={events} />
       </section>
     );
   const { instruction, last_check: check } = context;
+  // 按整段所有请求核对，两项缺一时不补零。
+  const { prompt_cache_hit_tokens: hits, prompt_cache_miss_tokens: misses } = context;
   const ratio = check ? (check.input_bytes / check.max_input_bytes) * 100 : null;
   return (
     <section className="context-panel" aria-labelledby={headingId}>
@@ -35,9 +63,12 @@ export function ContextPanel({
         </div>
         <span className="muted">UTF-8 JSON 字节数</span>
       </div>
-      <p className="muted">
-        统计消息和工具定义的整体输入大小，不等于模型 token 数。每轮发送前检查。
-      </p>
+      {hits != null && misses != null && (
+        <p aria-label="本轮输入缓存">
+          本轮输入 {(hits + misses).toLocaleString('zh-CN')} token · 缓存命中{' '}
+          {hits.toLocaleString('zh-CN')} · 未命中 {misses.toLocaleString('zh-CN')}
+        </p>
+      )}
       <section className="context-budget" aria-labelledby={`${headingId}-budget`}>
         <h3 id={`${headingId}-budget`}>最近一次输入检查{check?.phase === 'handoff' && ' · 紧凑收尾'}</h3>
         {check ? (
@@ -98,6 +129,7 @@ export function ContextPanel({
           </p>
         )}
       </section>
+      <LatestInput events={events} />
       <section className="context-skills" aria-labelledby={`${headingId}-skills`}>
         <h3 id={`${headingId}-skills`}>本轮技能快照</h3>
         {context.skill_error && (

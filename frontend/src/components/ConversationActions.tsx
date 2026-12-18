@@ -1,3 +1,4 @@
+import { useWorkerNode } from '../hooks/useWorkerNode';
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, Checkbox, Dropdown, Input, Modal, Select } from 'antd';
@@ -23,6 +24,7 @@ export function ConversationActions({
   value: ConversationManagement; // 包含标题、版本和后端操作权限，不从运行状态自行猜测。
   onChanged?: (value: ConversationManagement) => void; // 可更新当前页面或离开已删除的对话。
 }) {
+  const viewer = useWorkerNode()?.role === 'viewer';
   const cache = useQueryClient();
   const [dialog, setDialog] = useState<'rename' | 'move' | 'trash' | 'purge' | null>(null); // 当前明确打开的管理弹窗。
   const [title, setTitle] = useState(value.title); // 名称编辑草稿，失败保留。
@@ -128,6 +130,7 @@ export function ConversationActions({
           title: value.blocked_reason || undefined,
         },
       ];
+  if (viewer) return null;
   return (
     <div className="conversation-actions">
       <Dropdown

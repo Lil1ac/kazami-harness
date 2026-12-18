@@ -1,0 +1,30 @@
+{
+  "batch": "64370e7dc25e5ae4e99a4c718bbb94ba718efecffd6d9fc0f82eb2d21058cc03",
+  "calls": 168,
+  "changes": {
+    "evals/study-v5/batches.py": "e37b452f1dffe97a233a206882c90d628c44eccde448741f4c5e7532b36abcba",
+    "evals/study-v5/receipts.py": "c260d1c30cebddc02691185b6007f3801692431b6240c7f63881d730f3913cf6"
+  },
+  "generated_again": 0,
+  "incident": {
+    "artifacts": {
+      "1ac4cb23-db9f-51fb-b6d6-0d12b55a5b3c": {
+        "events": "b7d1f636dad363fca374b61e077b6018faa52ee05c06e08b136e0f8e13bf47f6",
+        "ledger": "6b92e54f657c80b7d4dd67152cff02e5beaba7bf1c2bd7795963557bac39089c",
+        "report": "822332d00f343e9785991f8fe2b992454626fdfe055ba2035f314040d5685573",
+        "worker": "360dfac9ee4a9bfe09c93fc4d84b30911626e8205c5d3fdbeb22b98e2ee5d4a6"
+      },
+      "3fef2d37-7e0c-5762-8ef0-15048bb48792": {
+        "events": "23bb701eaa6e6d03460c265075303087fc0ce5b5c77c87004e099148ed4585f1",
+        "ledger": "957fa5a6aa47921b7daf87f2fcdae6ce74ac5020da845433d6a9e3a4a3d1112f",
+        "report": "e0775237f491ce14bbfb5717856a1d48be27848abccdca9dbcefc643be4081a2",
+        "worker": "d9e63d5820d6fbc03e95b0d6af12ce0e3d15125fb50ec1ff8567fb8c2f7c215f"
+      }
+    },
+    "blocked": "3fef2d37-7e0c-5762-8ef0-15048bb48792",
+    "pause_created": 1797077831.467054,
+    "trigger": "1ac4cb23-db9f-51fb-b6d6-0d12b55a5b3c"
+  },
+  "observed": 8,
+  "reason": "stopped_before_send_after_peer_401"
+}

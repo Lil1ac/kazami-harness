@@ -1,9 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, Select, Skeleton, Switch } from 'antd';
+import {
+  ArrowLeftOutlined,
+  ArrowRightOutlined,
+  BarsOutlined,
+  DownOutlined,
+  FolderOutlined,
+  HistoryOutlined,
+  InboxOutlined,
+  SettingOutlined,
+} from '@ant-design/icons';
 import { Link, useNavigate, useParams } from 'react-router';
 import { errorMessage, getJob, getJobs, jobAction, recoverJob, resumeQueue, configureQueue } from '../api';
 import { isPendingJob } from '../queue';
+import { useWorkerNode } from '../hooks/useWorkerNode';
 import type { JobView } from '../types';
 import './JobsPage.css';
 
@@ -32,6 +43,11 @@ const approvals: Record<string, string> = {
   unknown: '动作结果待核对',
 }; // 等待动作时显示当前审批状态，而非旧轮次的等待快照。
 
+// 列表按本机时区展示接纳时间，完整日期和时区仍可由 time 元素读取。
+const queueTime = new Intl.DateTimeFormat('zh-CN', {
+  month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+});
+
 /** 返回作业 job 的当前项目归属；未分组的会话保持未分组，未建立的会话使用冻结来源。 */
 function groupFor(job: JobView): { id: string; label: string } {
   if (job.assigned_project !== undefined)
@@ -41,6 +57,12 @@ function groupFor(job: JobView): { id: string; label: string } {
 
 /** 返回 job 已有的会话或成果入口；未建立运行或需先核对的作业返回空值。 */
 function jobDestination(job: JobView): string | null {
+  if (job.evolution_id) return '/evaluations?lab=evolution' + (job.evolution_target === 'review' ? '&kind=review' : '') + '&id=' + job.evolution_id;
+  if (job.kind === 'evaluation') return '/evaluations?lab=report&id='+job.lab_id;
+  if (job.kind === 'forge')
+    return job.issue_id
+      ? '/issues/' + job.issue_id + '#forge-delivery'
+      : '/issues?project=' + encodeURIComponent(job.project_id);
   if (job.kind === 'memory_consolidation')
     return '/projects/' + encodeURIComponent(job.project_id) + '?memory=1&consolidation=' + encodeURIComponent(job.id);
   if (job.status === 'interrupted' && job.recovery?.next_job_id)
@@ -64,6 +86,7 @@ function jobStatus(job: JobView): string {
   if (job.wait_reason === 'user_paused') return '已暂停';
   if (job.status === 'waiting_input' && job.wait_reason === 'action_approval')
     return approvals[job.approval_status || 'pending'] || '审批已处理';
+  if (job.kind === 'issue_validation' && job.phase) return labels[job.status] + ' · ' + job.phase;
   return labels[job.status];
 }
 
@@ -72,33 +95,40 @@ type QueueAction =
   | { action: 'recover'; id: string; revision: string } // 明确接续可核对的中断作业。
   | { action: 'cancel' | 'resolve'; id: string }; // 对一个已接纳的作业停止或确认核对。
 
-/** 返回一行作业摘要；停止与核对操作通过 onAction 提交当前编号。 */
+/** 返回作业摘要及可用操作；详情视图显示作业编号，列表标题链接到该作业。 */
 function JobRow({
   job,
+  inDetail,
   busy,
   onAction,
 }: {
   job: JobView; // 宿主的公开作业快照。
+  inDetail: boolean; // 详情中展示当前作业编号，列表中支持按标题打开详情。
   busy: boolean; // 当前行是否在提交操作。
   onAction: (value: QueueAction) => void; // 操作入口，点击后才写入。
 }) {
   const destination = jobDestination(job);
-  const canStop = job.status === 'queued' || job.status === 'running' || (job.status === 'preparing' && job.kind === 'memory_consolidation');
+  const viewer = useWorkerNode()?.role === 'viewer';
+  const canStop = job.status === 'queued' || (job.status === 'running' && job.kind!=='forge' && job.kind!=='evaluation') || (job.status === 'preparing' && (job.kind === 'memory_consolidation' || job.kind === 'issue_validation'));
   const needsReview = job.status === 'needs_review';
   const reviewFiles = needsReview && job.kind === 'integration' && job.recovery_kind !== 'process';
   const recovery = job.recovery;
+  const acceptedAt = Date.parse(job.created_at || ''); // 仅展示可解析的宿主时间。
   return (
-    <li className="queue-row">
+    <li className="queue-row" data-status={job.status}>
       <div className="queue-row-main">
         <div className="queue-row-heading">
-          <strong>{job.conversation_title || job.title}</strong>
-          <span className="queue-state" data-status={job.status}>
-            {jobStatus(job)}
-          </span>
+          <strong>{inDetail ? job.conversation_title || job.title : (
+            <Link className="queue-job-title" to={'/jobs/' + encodeURIComponent(job.id)}>
+              {job.conversation_title || job.title}
+            </Link>
+          )}</strong>
         </div>
         <div className="queue-row-meta">
-          <span>{groupFor(job).label}</span>
-          {job.automation && <Link to="/automations">来自自动化</Link>}
+          <span className="queue-project"><FolderOutlined aria-hidden />{groupFor(job).label}</span>
+          {inDetail && <code className="queue-job-id" title="作业编号">{job.id}</code>}
+          {job.issue_id && job.kind !== 'forge' && <Link to={'/issues/' + job.issue_id}>查看工单</Link>}
+          {!viewer && job.automation && <Link to="/automations">来自自动化</Link>}
           {job.kind === 'memory_consolidation' && job.memory_usage?.total_tokens != null &&
             <span>{job.memory_usage_complete ? '' : '至少 '}{job.memory_usage.total_tokens.toLocaleString('zh-CN')} token</span>}
         </div>
@@ -115,6 +145,15 @@ function JobRow({
             {recovery.usage_complete === false ? ' · 原用量不完整' : ''}
           </p>
         )}
+        {job.worker_id && <p className="queue-row-note" title={job.sandbox_image ?? undefined}>
+          <Link to="/settings#node">{job.worker_id}</Link>
+          {job.kind !== 'forge' && <> · 命令使用断网容器 {job.sandbox_image?.slice(7, 19)}</>}
+        </p>}
+        {!job.worker_id && job.docker_image && <p className="queue-row-note" title={job.docker_image}>Docker · {job.docker_image.slice(7, 19)}</p>}
+        {job.guidance && <Link className="queue-row-note" to={job.worker_id && job.issue_id
+          ? '/evaluations?lab=history&issue=' + job.issue_id : '/evaluations?lab=evolution&id=' + job.guidance.evolution}>
+          工单策略 v{job.guidance.epoch} · {job.guidance.digest.slice(0, 8)}
+        </Link>}
         {job.status === 'queued' && job.blocked_reason && (
           <p className="queue-row-note" role="status">
             {job.blocked_reason}
@@ -127,21 +166,28 @@ function JobRow({
           </p>
         )}
       </div>
+      <span className="queue-state" data-status={job.status}>{jobStatus(job)}</span>
+      {Number.isFinite(acceptedAt) && (
+        <time className="queue-time" dateTime={job.created_at} title={'提交于 ' + new Date(acceptedAt).toLocaleString('zh-CN')}>
+          {queueTime.format(acceptedAt)}
+        </time>
+      )}
       {(destination || needsReview || canStop || recovery?.next_job_id) && (
         <div className="queue-row-actions">
           {destination && (
-            <Link to={destination}>
-              {job.kind === 'memory_consolidation' ? '查看记忆整理' : job.kind === 'integration'
+            <Link className="queue-destination" to={destination}>
+              {job.kind === 'evaluation' ? '查看实验' : job.kind === 'forge' ? '查看工单' : job.kind === 'memory_consolidation' ? '查看记忆整理' : job.kind === 'integration'
                 ? '查看成果采纳'
                 : job.status === 'waiting_input' && job.wait_reason !== 'user_paused'
                   ? '前往会话处理'
                   : '查看会话与结果'}
+              <ArrowRightOutlined aria-hidden />
             </Link>
           )}
           {needsReview && recovery && (
             <Link to={'/runs/' + job.run_id + '?inspect=' + job.run_id}>查看中断记录</Link>
           )}
-          {recovery?.state === 'ready' && recovery.revision && (
+          {!viewer && recovery?.state === 'ready' && recovery.revision && (
             <Button
               size="small"
               type="primary"
@@ -155,7 +201,7 @@ function JobRow({
           {needsReview && recovery?.next_job_id && (
             <Link to={'/jobs/' + recovery.next_job_id}>查看接续作业</Link>
           )}
-          {canStop && (
+          {!viewer && canStop && (
             <Button
               size="small"
               autoInsertSpace={false}
@@ -170,7 +216,7 @@ function JobRow({
               核对逐文件写回结果
             </Link>
           )}
-          {needsReview && !reviewFiles && recovery?.state !== 'queued' && (
+          {!viewer && needsReview && !reviewFiles && recovery?.state !== 'queued' && (
             <Button
               size="small"
               loading={busy}
@@ -193,6 +239,7 @@ export function JobsPage() {
   const { jobId } = useParams(); // 单个作业入口为空时浏览队列。
   const navigate = useNavigate();
   const cache = useQueryClient();
+  const viewer = useWorkerNode()?.role === 'viewer';
   const recoveryRequests = useRef(new Map<string, string>()); // 网络重试沿用同作业和恢复版本的请求编号。
   const [project, setProject] = useState<string | undefined>(); // 仅筛选列表，不改变队列顺序。
   const query = useQuery({
@@ -206,7 +253,8 @@ export function JobsPage() {
     enabled: Boolean(jobId),
     refetchInterval: 1000,
   });
-  const destination = detail.data && jobDestination(detail.data);
+  // 托管作业本身包含同步或发布回执，保留详情和错误，用户主动点击后才返回工单。
+  const destination = detail.data && detail.data.kind !== 'forge' && jobDestination(detail.data);
   useEffect(
     /* 真实运行建立后进入相应会话或成果，不重新投递。 */ () => {
       if (jobId && destination) void navigate(destination, { replace: true });
@@ -234,6 +282,9 @@ export function JobsPage() {
       void cache.invalidateQueries({ queryKey: ['jobs'] });
       void cache.invalidateQueries({ queryKey: ['job'] });
       void cache.invalidateQueries({ queryKey: ['conversation'] });
+      void cache.invalidateQueries({ queryKey: ['conversations'] });
+      void cache.invalidateQueries({ queryKey: ['runtime'] });
+      void cache.invalidateQueries({ queryKey: ['run'] });
     },
     onError: /* 状态可能已被另一个页面接纳，刷新宿主证据。 */ () => {
       void cache.invalidateQueries({ queryKey: ['jobs'] });
@@ -268,6 +319,7 @@ export function JobsPage() {
     /* 只有没有运行详情的终态作业进入折叠区。 */ (job) => !isPendingJob(job.status),
   );
   const error = detail.error || query.error || mutation.error || setting.error;
+  const scheduler = query.data?.scheduler; // 并发额度属于全局队列，不跟随项目筛选变化。
 
   /** 渲染 row 的操作与状态；仅本次变更指向该编号时显示提交状态。 */
   function renderJob(row: JobView) {
@@ -275,6 +327,7 @@ export function JobsPage() {
       <JobRow
         key={row.id}
         job={row}
+        inDetail={Boolean(jobId)}
         busy={
           mutation.isPending &&
           mutation.variables?.action !== 'resume' &&
@@ -287,15 +340,26 @@ export function JobsPage() {
 
   return (
     <section className="queue-page">
-      <header className="queue-heading">
+      <header className="page-heading queue-heading">
         <div>
           {jobId && (
             <Link className="queue-back" to="/jobs">
-              返回运行队列
+              <ArrowLeftOutlined aria-hidden /> 返回运行队列
             </Link>
           )}
-          <h1>{jobId ? '作业详情' : '运行队列'}</h1>
+          <h1>{jobId ? '作业详情' : <><BarsOutlined className="page-emblem" aria-hidden />运行队列</>}</h1>
         </div>
+        {!jobId && scheduler && (
+          <div className="queue-capacity" title="全部项目共享的并发额度">
+            <span>运行 {scheduler.active_jobs.length} / {scheduler.max_concurrent_runs}</span>
+            <meter
+              aria-label="全局并发占用"
+              min={0}
+              max={scheduler.max_concurrent_runs}
+              value={scheduler.active_jobs.length}
+            />
+          </div>
+        )}
         {!jobId && projects.size > 1 && (
           <Select
             allowClear
@@ -316,7 +380,7 @@ export function JobsPage() {
           type="warning"
           showIcon
           title="队列已暂停"
-          action={
+          action={!viewer &&
             <Button
               size="small"
               loading={mutation.isPending && mutation.variables?.action === 'resume'}
@@ -336,7 +400,13 @@ export function JobsPage() {
       ) : (
         <>
           {query.isPending && <Skeleton active paragraph={{ rows: 2 }} />}
-          {query.data && !pending.length && <p className="queue-empty">暂无运行或待处理的作业</p>}
+          {query.data && !pending.length && (
+            <div className="queue-empty">
+              <InboxOutlined className="queue-empty-icon" aria-hidden />
+              <p>暂无运行或待处理的作业</p>
+              <Link to="/runs?view=history">查看会话历史 <ArrowRightOutlined aria-hidden /></Link>
+            </div>
+          )}
           {groups.map(
             /* 只渲染当前范围内有作业的组。 */ ({ title, statuses }) => {
               const jobs = pending.filter(
@@ -354,34 +424,37 @@ export function JobsPage() {
               );
             },
           )}
-          {history.length > 0 && (
-            <details className="queue-disclosure">
-              <summary>
-                启动前记录 <span>{history.length}</span>
-              </summary>
-              <ul className="queue-list">{history.map(renderJob)}</ul>
-            </details>
-          )}
-          {query.data?.scheduler && (
-            <details className="queue-disclosure">
-              <summary>队列设置</summary>
-              <div className="queue-settings">
-                <span>
-                  运行 {query.data.scheduler.active_jobs.length} /{' '}
-                  {query.data.scheduler.max_concurrent_runs}
-                </span>
-                <label>
-                  <Switch
-                    size="small"
-                    aria-label="启动后继续未开始的队列"
-                    checked={query.data.scheduler.resume_on_start}
-                    loading={setting.isPending}
-                    onChange={/* 只保存用户明确选择。 */ (checked) => setting.mutate(checked)}
-                  />
-                  启动后继续未开始的队列
-                </label>
-              </div>
-            </details>
+          {(history.length > 0 || scheduler) && (
+            <div className="queue-secondary">
+              {history.length > 0 && (
+                <details className="queue-disclosure">
+                  <summary>
+                    <HistoryOutlined aria-hidden />启动前记录 <span>{history.length}</span>
+                    <DownOutlined className="queue-chevron" aria-hidden />
+                  </summary>
+                  <ul className="queue-list">{history.map(renderJob)}</ul>
+                </details>
+              )}
+              {!viewer && scheduler && (
+                <details className="queue-disclosure">
+                  <summary>
+                    <SettingOutlined aria-hidden />队列设置
+                    <DownOutlined className="queue-chevron" aria-hidden />
+                  </summary>
+                  <div className="queue-settings">
+                    <label>
+                      <Switch
+                        aria-label="启动后继续未开始的队列"
+                        checked={scheduler.resume_on_start}
+                        loading={setting.isPending}
+                        onChange={/* 只保存用户明确选择。 */ (checked) => setting.mutate(checked)}
+                      />
+                      启动后继续未开始的队列
+                    </label>
+                  </div>
+                </details>
+              )}
+            </div>
           )}
         </>
       )}

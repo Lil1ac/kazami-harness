@@ -16,8 +16,9 @@ from uuid import uuid4
 from filelock import FileLock
 
 from agent_harness.config import load_config
+from agent_harness.composition import resolve
 from agent_harness.evaluation.campaign_budget import CampaignBudget, atomic_json, PHASES
-from agent_harness.evaluation.engine import evaluate, fingerprint, read_report, save_report, trial_schedule
+from agent_harness.evaluation.engine import evaluate, fingerprint, model_provenance, read_report, save_report, trial_schedule
 from agent_harness.evaluation.mini import native_components
 from agent_harness.evaluation.models import Experiment, preset_groups
 
@@ -302,7 +303,8 @@ class Campaign:
         cases = [self.case(item, phase) for item in ids]
         schedule = trial_schedule(ids, experiment, True)
         report = {"id": identifier, "name": "SWE-bench Verified · " + phase, "created_at": datetime.now(UTC).isoformat(),
-            "suite_version": "20261115", "mode": "real_model", "state": "incomplete", "stop_reason": None,
+            "suite_version": "20261115", **model_provenance(resolve(self.config).snapshot()["services"]["model.factory"]),
+            "state": "incomplete", "stop_reason": None,
             "model": self.config.requested_model, "provenance": "固定分层50题子集；稳定性仅六题，非全量500题成绩。",
             "protocol_sha256": self.state["protocol_sha256"], "experiment": experiment.model_dump(),
             "cases": cases, "schedule": schedule, "trials": [], "preflight": [], "environments": {},
@@ -442,7 +444,7 @@ class Campaign:
 
 def main() -> int:
     """解析显式本地路径并持锁执行；返回0仅表示要求的阶段完成，不隐藏失败。"""
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description="复现冻结的 DeepSeek 三阶段研究。新服务商及模型对照使用 harness eval。")
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--suite-root", type=Path, default=Path("evals/swe-three-arm"))
     parser.add_argument("--work-root", type=Path, required=True)
@@ -460,7 +462,7 @@ def main() -> int:
                 or not all(proof.get(key) for key in ("backend_passed", "frontend_passed", "docker_passed", "web_passed", "electron_passed"))):
             raise ValueError("离线验收回执与当前代码不符，不开始付费校准")
         try:
-            asyncio.run(campaign.run(os.environ.get("DEEPSEEK_API_KEY", ""), preflight_only=args.preflight_only))
+            asyncio.run(campaign.run(os.environ.get(campaign.config.api_key_env or "", ""), preflight_only=args.preflight_only))
         except (ValueError, OSError) as error:
             campaign.state["stop_reason"] = str(error)
             campaign.save()

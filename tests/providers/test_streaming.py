@@ -69,7 +69,8 @@ def test_fragmented_utf8_and_interleaved_tools_are_assembled() -> None:
     """中文跨字节边界与交错工具索引都能组装，参数完整后才交回可执行工具。"""
     body = b"".join([
         frame({"role": "assistant", "content": "先读取。"}),
-        frame({"tool_calls": [{"index": 0, "id": "a", "type": "function", "function": {"name": "read_file", "arguments": '{"path":'}}]}),
+        # ECNU 的分片会显式返回空 role 表示角色未变化。
+        frame({"role": None, "tool_calls": [{"index": 0, "id": "a", "type": "function", "function": {"name": "read_file", "arguments": '{"path":'}}]}),
         frame({"tool_calls": [{"index": 1, "id": "b", "type": "function", "function": {"name": "read_file", "arguments": '{"path":"二.py"}'}}]}),
         frame({"tool_calls": [{"index": 0, "function": {"arguments": '"一.py"}'}}]}, "tool_calls"),
         b"data: [DONE]\n\n",

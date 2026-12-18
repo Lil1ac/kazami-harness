@@ -31,8 +31,8 @@ class PublicSelfTestExecutor(ToolExecutor):
         self.fact = self._fact("passed", "model", sha256(b"changed").hexdigest()) if existing else None
         self.emit_self_test = None  # 运行开始后由真实 Runner 绑定落盘入口。
 
-    def bind_public_self_test_events(self, emit) -> None:
-        """绑定 emit 以持久记录真实调用边界；不触发自测。"""
+    def bind_public_self_test_events(self, emit, *, deadline=None) -> None:
+        """绑定 emit 以记录真实调用边界；deadline 为宿主单调截止，离线夹具不启动进程。"""
         self.emit_self_test = emit
 
     def _fact(self, status: str, source: str, digest: str) -> dict:

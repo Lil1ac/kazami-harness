@@ -61,7 +61,8 @@ def main() -> None:
     )
     host = configured_run(
         requested_model="offline-compression", tools=["read_file", "write_file"],
-        context=ContextPolicy(compression="hybrid", max_input_bytes=15000, inline_tool_bytes=1024, keep_recent_groups=1, max_summary_calls=4),
+        # 此交互夹具专测超大单页回读，关闭按回执预算预分页。
+        context=ContextPolicy(compression="hybrid", max_input_bytes=15000, inline_tool_bytes=1024, keep_recent_groups=1, max_summary_calls=4, budget_projection=False),
     )
     app = create_app(config, host, root / "runs", model_client=CompressionEditingModel(delay=0.2))
     uvicorn.run(app, host="127.0.0.1", port=args.port, workers=1, loop="asyncio", timeout_graceful_shutdown=2)

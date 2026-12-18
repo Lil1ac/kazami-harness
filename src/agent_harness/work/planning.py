@@ -9,7 +9,6 @@ from typing import Literal
 from uuid import uuid4
 
 from pydantic import Field
-from agent_harness.permissions.policy import planning_allows
 
 from agent_harness.schemas import (DataModel, DecisionRecord, HumanDecision, PlanRevision,
                       PlanningState, PlanStep, UserInteraction, new_step_id)
@@ -233,11 +232,11 @@ class PlanningController:
                 "plan_status": plan.status if plan else None,
                 "waiting_for": checked.pending.kind if checked.pending else None}
 
-    def check_permission(self, name: str) -> None:
-        """核对name的规划权限；读工具不改变状态，写/编辑/命令越界时抛PlanningError。"""
+    def check_permission(self, name: str, *, planning_allowed: bool) -> None:
+        """核验当前方案和工作区；planning_allowed 由已装配工具的宿主授权类型给出。"""
         if self.state.pending is not None:
             raise PlanningError("awaiting_user_input", "正在等待用户处理，不能继续调用工具。")
-        if self.state.phase == "planning" and not planning_allows(name):
+        if self.state.phase == "planning" and not planning_allowed:
             raise PlanningError("planning_read_only", "规划期间禁止修改项目或执行命令，请先提交计划并等待批准。")
         if self.state.phase == "execution" and self.state.plans:
             plan = self.state.plans[-1]
@@ -247,7 +246,7 @@ class PlanningController:
 
     def execute(self, name: str, arguments) -> dict:
         """执行已校验的规划name/arguments，返回持久状态；不直接修改项目或批准方案。"""
-        self.check_permission(name)
+        self.check_permission(name, planning_allowed=name in PLANNING_TOOLS)
         if name == "read_plan":
             return read_plan(self.state, arguments)
         state = self.state.model_copy(deep=True)

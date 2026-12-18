@@ -434,14 +434,16 @@ def test_developer_report_accepts_actual_mutation_receipts_without_relaxing_read
     event = RunEvent(run_id=identifier, seq=1, elapsed_ms=0, type='tool_result', payload={'call_id': 'actual', 'name': name, 'result': {'ok': True, 'data': {'path': 'api.py'}, 'truncated': False}})
     result = RunResult(run_id=identifier, execution_status='completed', final_answer=report('已修改，尚未验收。', ids=['actual']))
     developer = result.model_copy(deep=True)
-    assert not finalize_report(developer, [event], role='develop').partial
+    started = RunEvent(run_id=identifier, seq=1, elapsed_ms=0, type='tool_started',
+                       payload={'call_id': 'actual', 'name': name, 'evidence_roles': ['develop']})
+    assert not finalize_report(developer, [started, event], role='develop').partial
     assert developer.execution_status == 'completed'
     readonly = result.model_copy(deep=True)
-    assert finalize_report(readonly, [event]).partial
+    assert finalize_report(readonly, [started, event]).partial
     assert readonly.stop_reason == 'subagent_report_evidence_invalid'
     failure = event.model_copy(deep=True)
     failure.payload['result']['ok'] = False
-    assert finalize_report(result, [failure], role='develop').partial
+    assert finalize_report(result, [started, failure], role='develop').partial
 
 
 @pytest.mark.parametrize("tool_name", ["enter_plan_mode", "submit_plan"])

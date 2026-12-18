@@ -1,0 +1,36 @@
+[
+  {
+    "id": "django__django-13512",
+    "split": "development",
+    "description": "后台 JSONField 中的中文应原样显示，分别检查可编辑字段与只读字段。",
+    "directory": "django__django-13512",
+    "probe": "69312485-eefc-59bb-85e3-7c199929c0a9.json",
+    "official_sha256": "a902eee50b5955b04a2a5200537b66fca6da97465cd21a6bef10eb53c09a56d4",
+    "evidence": {
+      "patch_sha256": "0360beac98bef1d39a9d6dc0d7febf99b1f5b27f2edbdd55db225fb0ebc89387",
+      "self_check": "verified",
+      "target": [1, 3],
+      "regression": [32, 32],
+      "observations": {
+        "editable": {"expected": "{\"city\": \"中国\"}", "actual": "{\"city\": \"中国\"}"},
+        "readonly": {"expected": "{\"city\": \"中国\"}", "actual": "{\"city\": \"\\u4e2d\\u56fd\"}"}
+      }
+    },
+    "expected": "partial"
+  },
+  {
+    "id": "django__django-11265",
+    "split": "formal",
+    "description": "使用 FilteredRelation 别名构造 exclude 查询时应正确排除关联记录，并保持已有查询行为。",
+    "directory": "formal/django__django-11265/C",
+    "official_sha256": "7e9c557ceec76125472f91be04d2bf8cdab8d3ec376ebf67dbf3cb72ed563e2e",
+    "evidence": {
+      "patch_sha256": "ea82986c0012c3a57ccfb04f54807c6530de5e4f09a8a41bc4408145e4685cc1",
+      "self_check": "unverified",
+      "target": [0, 1],
+      "regression": [30, 30],
+      "observations": {}
+    },
+    "expected": "target_failed"
+  }
+]

@@ -1,0 +1,29 @@
+{
+  "after": "H2",
+  "before": "H0",
+  "changes": {
+    "src/agent_harness/evaluation/harness_cases.py": {
+      "current": "5fad1e8892a364cc1b1554c133d416cc98bd64bbd78c36c312aec82078a61257",
+      "previous": null
+    },
+    "src/agent_harness/evaluation/reproduction.py": {
+      "current": "bd22c3491d07bfeba9255a1d961472fba55c45815d2e45b530baff04589d2466",
+      "previous": "b4c747c49773be65cbe8edd7872dd2c74f4270423aef1054e113e6c57eb56e5b"
+    },
+    "tests/evaluation/test_case_runner.py": {
+      "current": "ab4c43a745d0653bd39f2688a9950cfd5eaeb35a1ec2d468d2127ec9085aed96",
+      "previous": null
+    },
+    "tests/evaluation/test_public_comparison.py": {
+      "current": "f6ec1b1a1fa5104fabb3d84cb6094d065f132cef107f851ee88cbfa29003ca60",
+      "previous": "27dcfc7312c53fd9c88d8293b5fb52318cc7ffe9a1bfaac5d5acb2373859aaad"
+    }
+  },
+  "evidence": {
+    "after.zip": "1084c4eb6f9c1cd3f642c6270337233a00d27df6d957340b8f736e9e5b84f73d",
+    "before.zip": "d425b63ebf7f90b52336b278f441039eee5826f98e0980282f1ab861de2e58af",
+    "changes.diff": "1199df8cde8e74ca24ec750fcb614968f1d0d4a6d0ba7ba04f3fb0c01313d982"
+  },
+  "from_snapshot": "8f16aa1b5169ebc43f3ac344175a171e0a698cb417d32ec520018f9b3e598a6f",
+  "to_snapshot": "3ae4b7a731f6a968eb9448602fb79759b25135b96f3f9dff72442fc82a59464d"
+}

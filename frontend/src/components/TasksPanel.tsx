@@ -34,6 +34,7 @@ export function TasksPanel({
   readOnly?: boolean; // 归档会话保留当前清单读取，但不提供修改入口。
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null); // 当前阅读的任务，详情关闭不改变任务状态。
+  const [modal, dialogHost] = Modal.useModal(); // 确认框继承本页的主题和中文环境，离开面板时一起卸载。
   const cache = useQueryClient();
   const query = useQuery({
     queryKey: ['tasks', runId, historical],
@@ -83,7 +84,7 @@ export function TasksPanel({
   function transition(task: AgentTask, status: AgentTask['status']): void {
     if (status === 'completed') {
       let summary = ''; // 本次弹窗说明，不持久存储未确认内容。
-      Modal.confirm({
+      modal.confirm({
         title: '确认这项工作已完成',
         content: (
           <Input.TextArea
@@ -127,6 +128,7 @@ export function TasksPanel({
   const selected = tasks.find(/* 详情始终显示服务端最新版本。 */ (task) => task.id === selectedId);
   return (
     <section className="tasks-panel" aria-label="任务清单">
+      {dialogHost}
       <header className="work-panel-heading">
         <div>
           <h3>

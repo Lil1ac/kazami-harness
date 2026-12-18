@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import Query
 
-from agent_harness.execution.commands import command_records, output_page
+from agent_harness.execution.commands import command_records, missing_streams, output_page
 from agent_harness.runtime.control import ControlStore, RuntimeInput, RuntimeAction
 from agent_harness.web.jobs import JobRequest
 from agent_harness.web.schemas import FollowupRequest
@@ -81,6 +81,13 @@ def install_runtime_routes(app, manager) -> None:
             values.append((history, view.active and child.status == "running"))
         return view, values
 
+    def command_directory(history):
+        """由已核验的 history 决定根或子运行目录；不接收客户端路径。"""
+        directory = manager.runs_root
+        if history.manifest.delegation:
+            directory = directory / str(history.manifest.delegation.parent_run_id) / "subagents"
+        return directory / str(history.manifest.run_id)
+
     @app.get("/api/runs/{run_id}/runtime")
     async def runtime_view(run_id: UUID) -> dict:
         """读取 run_id 控制、消息和父子命令快照；重启遗留活动状态仅读投影为待核对。"""
@@ -88,9 +95,20 @@ def install_runtime_routes(app, manager) -> None:
         state = store.get(str(run_id))
         if state is not None:
             state.pop("requests", None)
+            state.pop("cleanup_digest", None)  # 复核摘要仅用于服务端比对。
             if not view.active and state["status"] in {"running", "pausing"}:
                 state["status"] = "needs_review"
-        return {"state": state, "commands": [record for history, active in values for record in command_records(history, active=active)], "active": view.active}
+        review = None
+        if (state and state["status"] == "needs_review" and not view.active
+                and store.command_reviewable(values[0][0])):
+            review = next((job["id"] for job in manager.jobs.list() if job["status"] == "needs_review"
+                           and job.get("run_id") == str(run_id) and not job.get("kind")), None)
+        commands = []
+        for history, active in values:
+            for record in command_records(history, active=active):
+                record["missing_streams"] = missing_streams(command_directory(history), record)
+                commands.append(record)
+        return {"state": state, "commands": commands, "active": view.active, "cleanup_job_id": review}
 
     @app.post("/api/runs/{run_id}/inputs", status_code=202)
     async def runtime_input(run_id: UUID, body: RuntimeInput) -> dict:
@@ -131,9 +149,7 @@ def install_runtime_routes(app, manager) -> None:
                 continue
             record = next((item for item in command_records(history, active=active) if item["id"] == str(command_id)), None)
             if record is not None:
-                directory = manager.runs_root / str(history.manifest.run_id)
-                if history.manifest.delegation:
-                    directory = manager.runs_root / str(history.manifest.delegation.parent_run_id) / "subagents" / str(history.manifest.run_id)
+                directory = command_directory(history)
                 return {"command": record, "output": output_page(directory, record, stream, offset, max_bytes)}
         raise TaskError("command_not_found", "该命令不属于当前运行或成员。")
 

@@ -95,8 +95,10 @@ class DesktopHost:
         async with self._settings_write:
             previous = self._custom_definition(provider, version) if provider is not None else None
             provider = provider or f"custom-{uuid4().hex}"
-            generation = previous.generation if previous and (previous.base_url, previous.auth, previous.api_key_env) == (settings.base_url, settings.auth, None) else uuid4().hex
-            definition = CustomProvider(**settings.model_dump(), generation=generation)
+            same_connection = previous is not None and (previous.base_url, previous.auth) == (settings.base_url, settings.auth)
+            # 只编辑模型目录时保留凭据分区；修改地址或认证后生成全新分区。
+            definition = CustomProvider(**settings.model_dump(), generation=previous.generation if same_connection else uuid4().hex,
+                                        api_key_env=previous.api_key_env if same_connection else None)
             current = self.manager.run_config
             catalog = {**current.custom_providers, provider: definition}
             if len(catalog) > 16:
@@ -105,12 +107,14 @@ class DesktopHost:
                 raise WebServiceError(422, "model_credentials_invalid", "请检查认证方式和 API Key 格式。")
             main = catalog.get(current.provider)
             keep_provider = main is not None and main.enabled
+            inherit_default = (self.store.value.config is None and previous is not None and provider == current.provider
+                               and current.requested_model == previous.default_model)
             roles = {role: selection for role, selection in current.role_models.items()
-                     if catalog[selection.provider].enabled and selection.requested_model in catalog[selection.provider].model_ids}
+                     if catalog[selection.provider].enabled and catalog[selection.provider].supports_chat(selection.requested_model)}
             selection = {"provider": current.provider if keep_provider else None,
-                         "requested_model": current.requested_model if keep_provider and current.requested_model in main.model_ids else None,
+                         "requested_model": current.requested_model if keep_provider and not inherit_default and main.supports_chat(current.requested_model) else None,
                          "role_models": roles}
-            config = RunConfig.model_validate({**current.model_dump(), **selection, "custom_providers": catalog})
+            config = RunConfig.model_validate({**current.model_dump(), **selection, "custom_providers": catalog}).inherit_generation(current)
             stored = self.store.value.config
             if stored is not None:
                 stored = stored.model_copy(update=selection)
@@ -171,7 +175,44 @@ class DesktopHost:
             self._picker_active = False
 
     async def artifact(self, relative_url: str) -> Path:
-        """将产物、补丁或记忆导出 relative_url 核对为固定路径；拒绝任意文件和网络地址。"""
+        """将产物、评测、补丁或记忆导出 relative_url 核对为固定路径；拒绝任意文件和网络地址。"""
+        # 仅允许本地生成的完整相对地址，拒绝查询参数、片段和任意文件名。
+        pairs = re.fullmatch(r"/api/evaluations/([0-9a-f-]{36})/behavior-pairs\.json", relative_url)
+        report = re.fullmatch(r"/api/lab/review-reports/([0-9a-f-]{36})", relative_url)
+        study = re.fullmatch(r"/api/lab/evolutions/study/download/(md|json|csv)", relative_url)
+        attachment = pairs or report or study
+        if attachment and self.manager is not None:
+            from agent_harness.evaluation.behavior_pair_report import behavior_pair_json
+            from agent_harness.evaluation.review_routes import read_report
+            from agent_harness.storage.runs import StorageError
+            from agent_harness.work.exports import materialize_text_export
+            from agent_harness.work.tasks import encode
+
+            root = self.manager.runs_root
+            try:
+                if study:
+                    from agent_harness.evaluation.evolution import publication
+
+                    data = await asyncio.to_thread(publication.read_public)
+                    if not data or data["status"] != "completed":
+                        raise WebServiceError(409, "evolution_pending", "研究尚未完成，暂不能导出。")
+                    content = publication.render(data, study[1])
+                    return materialize_text_export(root, content, ".evaluation-exports", f"evolution-v1.{study[1]}")
+                identifier = UUID(attachment[1])
+                if str(identifier) != attachment[1]:
+                    raise ValueError("评测编号不是标准 UUID")
+                if report:
+                    data = await asyncio.to_thread(read_report, self.manager, identifier)
+                    content = encode(data).encode("utf-8")
+                    filename = f"review-{identifier}.json"
+                else:
+                    content = behavior_pair_json(root, identifier)
+                    filename = f"behavior-pairs-{identifier}.json"
+                return materialize_text_export(root, content, ".evaluation-exports", filename)
+            except FileNotFoundError:
+                raise WebServiceError(404, "evaluation_missing", "无可导出的评测记录。") from None
+            except (OSError, ValueError, KeyError, TypeError, StorageError, RuntimeError, OverflowError):
+                raise WebServiceError(503, "evaluation_export", "评测报告或导出缓存无法核对。") from None
         url = urlsplit(relative_url)
         evaluation = re.fullmatch(r"/api/evaluations/([0-9a-fA-F-]{36})/(patches|grades|trajectories)/([0-9a-fA-F-]{36})(?:/(score|log))?", url.path)
         if evaluation is not None and self.manager is not None and not (url.scheme or url.netloc or url.query or url.fragment):

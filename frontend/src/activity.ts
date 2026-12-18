@@ -1,4 +1,5 @@
 import type { BudgetHandoffTrigger, PublicSelfTestStatus, RunEvent } from './types';
+import { executionFailureLabel } from './format';
 
 export const publicSelfTestStatusLabels: Record<PublicSelfTestStatus, string> = {
   passed: '通过', failed: '断言失败', error: '执行异常', not_run: '未运行',
@@ -30,10 +31,10 @@ export function publicSelfTestReason(reason: unknown): string {
 export interface ActivityStep {
   id: string; // 工具调用编号或事件唯一序号。
   label: string; // 面向使用者的操作名称。
-  state: 'running' | 'passed' | 'failed' | 'unknown'; // 仅由已保存结果确定。
+  state: 'running' | 'passed' | 'failed' | 'skipped' | 'unknown'; // 预算退回的调用未执行，不能计为工具失败。
   arguments: unknown; // 工具原始参数，展示时按纯文本转义。
   result: unknown; // 实际结果；尚未返回时为空。
-  errorMessage: string | null; // 编辑或搜索的真实失败说明，无失败或无法核对时为空。
+  errorMessage: string | null; // 实际失败说明或整批未执行原因，正常时为空。
 }
 const toolLabels: Record<string, string> = {
   delegate_readonly: '委派只读子 Agent',
@@ -52,6 +53,8 @@ const toolLabels: Record<string, string> = {
   edit_file: '局部编辑文件',
   run_command: '执行命令',
   read_context: '回读历史证据',
+  open_scope: '开启子任务范围',
+  close_scope: '结束子任务范围',
   read_plan: '读取计划记录',
   enter_plan_mode: '进入规划',
   ask_user_question: '向你提问',
@@ -72,6 +75,15 @@ function argumentsValue(value: unknown): unknown {
   }
 }
 
+/** 从 result 读取预执行阶段的整批跳过原因；缺少可信错误代码时返回 null。 */
+export function skippedToolReason(result: unknown): string | null {
+  const receipt = result as { ok?: unknown; error?: { code?: unknown } } | null;
+  if (receipt?.ok !== false) return null;
+  if (receipt.error?.code === 'skipped_delivery_reserve') return '整批未执行，保留复验机会';
+  if (receipt.error?.code === 'skipped_limit') return '工具批次超额，未执行';
+  return null;
+}
+
 /** 从result读取已确认失败的工具说明；字段不完整、非字符串或成功结果返回null，不推断原因。 */
 export function toolFailureMessage(result: unknown): string | null {
   if (!result || typeof result !== 'object' || !('ok' in result) || result.ok !== false)
@@ -89,6 +101,7 @@ export function activitySteps(events: RunEvent[], active = false): ActivityStep[
   const tools = new Map<string, ActivityStep>();
   const selfTests = new Map<string, ActivityStep>(); // 宿主启动的真实自测用自己的编号配对。
   let verification: ActivityStep | undefined; // 当前窗口中的验收开始，不能替代实际验收结果。
+  let baseline: ActivityStep | undefined; // 修复前的项目测试与候选验收各自配对。
   for (const event of events) {
     const payload = event.payload;
     if (event.type === 'tool_started') {
@@ -145,6 +158,12 @@ export function activitySteps(events: RunEvent[], active = false): ActivityStep[
       }
       const result = payload.result as { ok?: unknown } | null;
       step.result = payload.result;
+      const skipped = skippedToolReason(result);
+      if (skipped) {
+        step.state = 'skipped';
+        step.errorMessage = skipped;
+        continue;
+      }
       step.state = result?.ok === true ? 'passed' : result?.ok === false ? 'failed' : 'unknown';
       step.errorMessage = ['edit_file', 'search_files', 'read_file'].includes(String(payload.name))
         ? toolFailureMessage(payload.result)
@@ -162,35 +181,54 @@ export function activitySteps(events: RunEvent[], active = false): ActivityStep[
         step.state = payload.status === 'passed' ? 'passed' : payload.status === 'not_run' || payload.status === 'skipped' ? 'unknown' : 'failed';
         step.errorMessage = publicSelfTestReason(payload.reason) || null;
       }
-    } else if (event.type === 'verification_started') {
+    } else if (event.type === 'issue_baseline_started' || event.type === 'issue_baseline_result'
+      || event.type === 'issue_baseline_skipped') {
+      if (!baseline || event.type === 'issue_baseline_started') {
+        baseline = { id: 'baseline-' + event.seq, label: '修复前测试', state: 'running',
+          arguments: payload.command ?? null, result: null, errorMessage: null };
+        steps.push(baseline);
+      }
+      if (event.type !== 'issue_baseline_started') {
+        const receipt = payload.verification as { status?: string; reason?: string } | undefined;
+        baseline.result = receipt ?? null;
+        baseline.state = event.type === 'issue_baseline_skipped' ? 'skipped'
+          : receipt?.status === 'passed' ? 'passed' : receipt?.status === 'failed' ? 'failed' : 'unknown';
+        baseline.errorMessage = executionFailureLabel(receipt?.reason || String(payload.reason ?? ''));
+        baseline = undefined;
+      }
+    } else if (event.type === 'issue_coverage_requested') {
+      steps.push({ id: 'coverage-' + event.seq, label: '请 Agent 核对并补充测试',
+        state: 'unknown', arguments: null, result: null, errorMessage: null });
+    } else if (event.type === 'verification_started' || event.type === 'issue_build_started') {
       verification = {
         id: `verification-${event.seq}`,
-        label:
+        label: event.type === 'issue_build_started' ? '项目构建' :
           Number(payload.repair_attempt) > 0
             ? `第 ${String(payload.repair_attempt)} 次修复后检查`
             : payload.kind === 'project_tests'
               ? '项目测试'
               : '宿主独立验收',
         state: 'running',
-        arguments: null,
+        arguments: payload.command ?? null,
         result: null,
         errorMessage: null,
       };
       steps.push(verification);
-    } else if (event.type === 'verification_result') {
+    } else if (event.type === 'verification_result' || event.type === 'issue_build_result') {
       verification ||= {
         id: `verification-${event.seq}`,
-        label: '宿主独立验收',
+        label: event.type === 'issue_build_result' ? '项目构建' : '宿主独立验收',
         state: 'unknown',
         arguments: null,
         result: null,
         errorMessage: null,
       };
       if (!steps.includes(verification)) steps.push(verification);
-      const result = payload.verification as { status?: string } | null;
+      const result = payload.verification as { status?: string; reason?: string } | null;
       verification.result = result;
+      verification.errorMessage = executionFailureLabel(result?.reason);
       verification.state =
-        result?.status === 'passed'
+        result?.reason === 'no_tests' ? 'unknown' : result?.status === 'passed'
           ? 'passed'
           : result?.status === 'failed' || result?.status === 'error'
             ? 'failed'

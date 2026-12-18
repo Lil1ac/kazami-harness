@@ -6,15 +6,16 @@ import { artifactUrl, errorMessage, getCommandOutput, getRuntime, stopCommand } 
 import { duration } from '../format';
 import {
   checkAttempts,
+  checkKind,
   checkLabel,
   checkReason,
+  checkTitles,
   commandLabels,
   commandReason,
   hasCommandError,
   outputStreamLabels,
-  usesProjectChecks,
 } from '../runOutput';
-import type { FailureEvidence, OutputStream, OutputTarget } from '../runOutput';
+import type { CheckKind, FailureEvidence, OutputStream, OutputTarget } from '../runOutput';
 import type { CommandExecution } from '../runtimeTypes';
 import type { RunView, VerificationAttempt } from '../types';
 import './RunOutputPanel.css';
@@ -34,8 +35,8 @@ const streamOptions = [
 const maxPreviewLength = 65_536; // 末尾预览的字符上限，早期内容仍可按字节回看。
 
 /** 区分首次和自动修复后的检查；编号来自真实检查快照。 */
-function checkName(project: boolean, repairAttempt: number): string {
-  const name = project ? '项目测试' : '独立验收';
+function checkName(kind: CheckKind, repairAttempt: number): string {
+  const name = checkTitles[kind];
   return repairAttempt ? '第 ' + repairAttempt + ' 次修复后' + name : name;
 }
 
@@ -69,12 +70,12 @@ function ContinueButton({
 function CheckOutput({
   runId,
   check,
-  project,
+  kind,
   onContinue,
 }: {
   runId: string; // 已保存检查与附件的归属运行。
   check: VerificationAttempt; // 已选的真实检查快照。
-  project: boolean; // 为公开项目测试时使用项目术语。
+  kind: CheckKind; // 事先区分工单中的公开回归和普通项目测试。
   onContinue?: ContinueFromError; // 只由最新轮的当前失败检查提供。
 }) {
   const detail = check.result;
@@ -82,13 +83,13 @@ function CheckOutput({
     detail.status !== 'passed' && detail.stderr ? 'stderr' : 'stdout',
   );
   const reason = checkReason(detail);
-  const title = checkName(project, check.repair_attempt);
+  const title = checkName(kind, check.repair_attempt);
   const codeChanged =
     detail.code_before && detail.code_after && detail.code_before !== detail.code_after;
   return (
     <>
       <div className="run-output-meta">
-        <span>{reason || checkLabel(detail.status, project)}</span>
+        <span>{reason || checkLabel(detail.status, kind)}</span>
         <span>退出码 {detail.exit_code ?? '未获得'}</span>
         <span>{duration(detail.elapsed_ms)}</span>
       </div>
@@ -144,11 +145,13 @@ function CheckOutput({
 function CommandOutput({
   runId,
   command,
+  reviewed,
   canStop,
   onContinue,
 }: {
   runId: string; // 日志接口校验范围的根运行。
   command: CommandExecution; // 包含实际命令与所有者编号，可能是子执行。
+  reviewed: boolean; // 本轮清理已复核，仍保留当时的原因和退出码。
   canStop: boolean; // 仅当可管理的最新轮仍活动时允许停止。
   onContinue?: ContinueFromError; // 终态命令失败时允许追加可编辑证据。
 }) {
@@ -183,12 +186,12 @@ function CommandOutput({
           </Button>
         )}
       </div>
-      {reason && <p className="run-output-note">{reason}</p>}
-      {['unknown', 'incomplete'].includes(command.cleanup_status) && (
+      {reason && <p className="run-output-note">{reviewed && command.cleanup_status === 'unknown' ? '命令退出时清理未确认，现已复核。' : reason}</p>}
+      {!reviewed && ['unknown', 'incomplete'].includes(command.cleanup_status) && (
         <Alert type="warning" title="进程清理尚未确认，请核对本地进程和工作区。" />
       )}
       {stop.error && <Alert type="error" title={errorMessage(stop.error)} />}
-      {command.result?.truncated && command.result.error_code !== 'command_output_limit' && (
+      {command.result?.truncated && !command.missing_streams?.includes(stream) && command.result.error_code !== 'command_output_limit' && (
         <p className="run-output-note">模型预览已截断，此处可查看已保存日志。</p>
       )}
       <div className="run-output-toolbar">
@@ -234,21 +237,23 @@ function CommandLog({
   const [follow, setFollow] = useState(true); // 上翻时暂停，滚回末尾后恢复。
   const log = useRef<HTMLPreElement>(null); // 只滚动日志内部，不跳动会话或详情。
   const offset = pages?.at(-1) ?? tail.offset;
+  const missing = command.missing_streams?.includes(stream) ?? false;
   const output = useQuery({
     queryKey: ['command-output', runId, command.id, stream, offset, active],
     queryFn: /* 宿主按原始字节定位，不能按展示字符长度计算。 */ () =>
       getCommandOutput(runId, command.id, command.run_id, stream, offset),
     refetchInterval: active && follow && !pages ? 800 : false,
     gcTime: 30_000,
+    enabled: !missing,
     retry: false,
   });
   const chunk = output.data?.output;
   useEffect(
     /* 已结束且确认没有错误字节时，默认展示有机会包含诊断的标准输出。 */ () => {
-      if (!active && stream === 'stderr' && chunk?.eof && chunk.size_bytes === 0)
+      if (!missing && !active && stream === 'stderr' && chunk?.eof && chunk.size_bytes === 0)
         onEmptyStderr?.(true);
     },
-    [active, stream, chunk, onEmptyStderr],
+    [active, stream, chunk, onEmptyStderr, missing],
   );
   useEffect(
     /* 回看期间保留末尾游标，从既有位置回到最新。 */ () => {
@@ -275,10 +280,11 @@ function CommandLog({
     },
     [follow, pages, tail.content],
   );
-  const content = pages ? chunk?.content || '' : tail.content;
+  const content = missing ? command.result?.[stream] || '' : pages ? chunk?.content || '' : tail.content;
   return (
     <>
-      {output.error && (
+      {missing && <p className="run-output-note">原件不可用，仅显示执行时保存的预览。</p>}
+      {!missing && output.error && (
         <Alert
           type="error"
           title={errorMessage(output.error)}
@@ -302,9 +308,9 @@ function CommandLog({
           }
         }
       >
-        {content || (output.isPending ? '正在读取…' : active ? '等待输出…' : '此流暂无输出')}
+        {content || (missing ? '此流暂无预览' : output.isPending ? '正在读取…' : active ? '等待输出…' : '此流暂无输出')}
       </pre>
-      {(pages || tail.clipped || !follow) && (
+      {!missing && (pages || tail.clipped || !follow) && (
         <div className="run-output-toolbar">
           {pages ? (
             <>
@@ -358,12 +364,12 @@ function CommandLog({
       <ContinueButton
         action={onContinue}
         loading={
-          output.isPending || Boolean(!pages && follow && chunk && !chunk.eof && !output.error)
+          !missing && (output.isPending || Boolean(!pages && follow && chunk && !chunk.eof && !output.error))
         }
         evidence={{
           runId,
           title: '命令 ' + command.argv.join(' '),
-          reason: commandReason(command),
+          reason: commandReason(command) + (missing ? '（仅有执行时预览）' : ''),
           exitCode: command.result?.exit_code ?? null,
           stream,
           content,
@@ -412,7 +418,7 @@ export function RunOutputPanel({
     ),
   ];
   const latestCheck = checks.at(-1);
-  const project = usesProjectChecks(run);
+  const kind = checkKind(run);
   const selected =
     target === 'check:latest'
       ? records.find(
@@ -450,10 +456,10 @@ export function RunOutputPanel({
             /* 同一列表中显示两类真实记录，选中后只渲染当前日志。 */ ({ id, command, check }) => {
               const title = command
                 ? command.argv.join(' ')
-                : checkName(project, check.repair_attempt);
+                : checkName(kind, check.repair_attempt);
               const label = command
                 ? commandLabels[command.status]
-                : checkLabel(check.result.status, project);
+                : checkLabel(check.result.status, kind);
               const failed = command ? hasCommandError(command) : check.result.status !== 'passed';
               const current = selected?.id === id;
               return (
@@ -491,6 +497,7 @@ export function RunOutputPanel({
             <CommandOutput
               runId={run.run_id}
               command={selected.command}
+              reviewed={Boolean(runtime.data?.state?.cleanup_reviewed_at)}
               canStop={!readOnly && active}
               onContinue={
                 canContinue && hasCommandError(selected.command) ? canContinue : undefined
@@ -500,7 +507,7 @@ export function RunOutputPanel({
             <CheckOutput
               runId={run.run_id}
               check={selected.check}
-              project={project}
+              kind={kind}
               onContinue={
                 canContinue &&
                 verification &&
@@ -519,7 +526,7 @@ export function RunOutputPanel({
       ) : target ? (
         <p className="muted">本轮没有找到这条输出记录。</p>
       ) : (
-        !runtime.error && <p className="muted">本轮暂无命令或检查输出。</p>
+        !runtime.error && <p className="panel-empty"><CodeOutlined aria-hidden />本轮暂无命令或检查输出。</p>
       )}
     </section>
   );

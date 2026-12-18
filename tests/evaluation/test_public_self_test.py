@@ -13,6 +13,7 @@ from agent_harness.evaluation.public_self_test import (
     PYTEST_SELF_TEST_ARGV, PYTEST_SELF_TEST_NODE, archive_pytest_candidate, pytest_self_test_result,
 )
 from agent_harness.evaluation.repository import RepositoryEnvironment, RepositoryExecutor
+from agent_harness.tools.catalog import ToolInvocation
 from tests.helpers.models import configured_run
 
 
@@ -143,10 +144,16 @@ def test_repository_executor_self_test_emits_artifacts_and_invalidates_stale_res
     run_root.mkdir(parents=True)
     executor.bind_run(run_root)
     executor.bind_public_self_test_events(emit)
-    receipt = asyncio.run(executor.execute("run_command", json.dumps({"argv": PYTEST_SELF_TEST_ARGV})))
+    assert executor.tool_sources()["run_command"] == "evaluation.repository"
+    arguments = json.dumps({"argv": PYTEST_SELF_TEST_ARGV})
+    with pytest.raises(TimeoutError):
+        asyncio.run(executor.invoke("run_command", arguments, ToolInvocation(call_id="expired", deadline=0)))
+    assert events == []
+    receipt = asyncio.run(executor.invoke("run_command", arguments, ToolInvocation(call_id="model-tool")))
     assert receipt["ok"]
     fact = receipt["data"]["public_self_test"]
     assert fact["source"] == "model" and fact["selector"] == PYTEST_SELF_TEST_NODE
+    assert fact["call_id"] == "model-tool"
     assert fact == executor.public_self_test_facts() and len(events) == 2
     assert events[0][0] == "public_self_test_started" and events[1][0] == "public_self_test_finished"
     assert events[0][1]["self_test_id"] == fact["self_test_id"]

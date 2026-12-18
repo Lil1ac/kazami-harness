@@ -14,18 +14,31 @@ from types import SimpleNamespace
 import sys
 import time
 from datetime import datetime, UTC
-from uuid import uuid4, UUID
+from uuid import uuid4, uuid5, UUID, NAMESPACE_URL
 
 from agent_harness.config import prepare_task
+from agent_harness.composition import check_tools, resolve
+from agent_harness.kernel import CompositionError
 from agent_harness.evaluation.budget import BatchBudget, validate_billing_config
 from agent_harness.evaluation.campaign_budget import atomic_json
 from agent_harness.execution.processes import ProcessRunner
 from agent_harness.runtime.runner import run_task, validate_execution
-from agent_harness.schemas import RunConfig, RunEvent, RunManifest
+from agent_harness.guidance import Strategy, digest as guidance_digest
+from agent_harness.schemas import GuidanceStamp, IssueSnapshot, RunConfig, RunEvent, RunManifest, TaskSpec
 from agent_harness.storage.runs import RunStore
 from agent_harness.evaluation.models import Suite, Experiment, QualityReview
 from agent_harness.evaluation.report import summarize
 from agent_harness.evaluation.repository import RepositoryEnvironment, RepositoryExecutor
+
+
+def model_provenance(factory_plugin: str, *, preflight: bool = False, injected_client: bool = False,
+                     injected_transport: bool = False) -> dict:
+    """返回评测报告的模型模式和来源。预检无模型，显式测试注入优先，其余记录生效的工厂插件。"""
+    if preflight:
+        return {"mode": "preflight", "model_source": None}
+    if injected_client or injected_transport:
+        return {"mode": "scripted", "model_source": "injected_client" if injected_client else "injected_transport"}
+    return {"mode": "real_model" if factory_plugin == "model.chat" else "plugin_model", "model_source": factory_plugin}
 
 
 def trial_schedule(case_ids: list[str], experiment: Experiment, repository: bool) -> list[dict]:
@@ -106,15 +119,26 @@ def trial_input_evidence(events: list[RunEvent]) -> dict:
     """从 events 返回输入检查、已发请求和收尾回执；同轮的普通拒绝和收尾分开关联。
 
     仅真实接纳的执行请求更新最后发送字节数；待发送、被拒或未配对的记录保留其原有含义。
+    仓库进度只代表收尾意图，必须配对实际放行的只读请求和同轮终态才能确认答复。显式根交接沿用原回执。
     """
     checks = {}
     newest_by_turn = {}
     last_admitted = last_rejected = handoff_input = handoff_checked = None
     peak = execution_calls = summary_calls = 0
     handoff_status, handoff_trigger, handoff_skip_reason = "not_triggered", None, None
+    intent = None  # 仓库下一次请求前的收尾阶段，普通预算提示、委派及局部进度不构成收尾。
+    closeout = None  # 已放行的仓库收尾轮次与当时的入口状态，不能被之后的普通答复冒认。
+    explicit_root = False  # 根交接有自己的开始、结束及跳过事件，优先使用独立协议的结果。
     for event in events:
         payload = event.payload
-        if event.type == "context_checked":
+        if event.type == "agent_progress":
+            intent = None
+            if payload.get("phase") == "blocked":
+                intent = "blocked"
+            elif (payload.get("phase") == "deliver" and payload.get("reason") == "verified"
+                  and payload.get("entry_status") == "verified"):
+                intent = "verified"
+        elif event.type == "context_checked":
             peak = max(peak, payload["input_bytes"])
             if payload["purpose"] == "execution":
                 checks[event.seq] = payload
@@ -125,28 +149,71 @@ def trial_input_evidence(events: list[RunEvent]) -> dict:
                     last_rejected = payload["input_bytes"]
         elif event.type == "model_request_started" and payload["purpose"] == "execution":
             execution_calls += 1
+            closeout = None
             seq = payload.get("input_check_seq")
             check = checks.get(seq) if seq is not None else newest_by_turn.get(payload["model_turn"])
             if check and check["allowed"] and check["model_turn"] == payload["model_turn"]:
                 last_admitted = check["input_bytes"]
                 if check.get("phase") == "handoff":
                     handoff_input = last_admitted
+                    if intent and seq is not None and not explicit_root:
+                        handoff_status = "started"
+                        closeout = (payload["model_turn"], intent)
+            intent = None
         elif event.type == "context_compaction_started":
             summary_calls += 1
         elif event.type == "budget_handoff_started" and payload.get("mode") == "root":
+            explicit_root = True
             handoff_status = "started"
             handoff_trigger = payload.get("trigger")
         elif event.type == "budget_handoff_finished" and payload.get("mode") == "root":
+            explicit_root = True
             handoff_status = payload["status"]
         elif event.type == "budget_handoff_skipped":
+            explicit_root = True
             handoff_trigger = payload.get("trigger")
             handoff_skip_reason = payload.get("reason")
+        elif event.type == "run_finished" and closeout and not explicit_root:
+            result = payload["result"]
+            turn, stage = closeout
+            if result.get("model_turns") != turn:
+                continue
+            reason = result.get("stop_reason")
+            if reason in {"candidate_changed", "handoff_tools_disabled"}:
+                handoff_status = "invalid"
+            elif result.get("final_answer"):
+                if stage == "verified" and result.get("execution_status") == "completed" and reason == "final_answer":
+                    handoff_status = "ready"
+                elif (stage == "blocked" and result.get("execution_status") == "limit_exceeded"
+                      and reason in {"max_tool_calls", "max_model_turns", "context_reserve", "time_reserve", "no_progress"}):
+                    handoff_status = "partial"
     return {
         "input_bytes_peak": peak, "summary_calls": summary_calls, "execution_calls": execution_calls,
         "last_admitted_input_bytes": last_admitted, "last_rejected_input_bytes": last_rejected,
         "handoff_status": handoff_status, "handoff_trigger": handoff_trigger, "handoff_input_bytes": handoff_input,
         "handoff_checked_bytes": handoff_checked, "handoff_skip_reason": handoff_skip_reason,
     }
+
+
+def entry_request_counts(events: list[RunEvent]) -> dict[str, int]:
+    """按 events 中首次有效基线、首次候选验证划分执行模型请求；独立复跑和摘要不计入。"""
+    counts = {"before_baseline": 0, "before_verification": 0, "after_verification": 0}
+    phase = "before_baseline"
+    for event in events:
+        payload = event.payload
+        if event.type == "model_request_started" and payload.get("purpose") == "execution":
+            counts[phase] += 1
+        if event.type != "tool_result" or payload.get("name") != "run_command":
+            continue
+        result = payload.get("result", {})
+        data = result.get("data") or {}
+        if not result.get("ok") or not isinstance(data, dict):
+            continue
+        if phase == "before_baseline" and data.get("baseline", {}).get("status") == "failed" and not data.get("next_action"):
+            phase = "before_verification"
+        if data.get("status") == "verified" and data.get("patch_sha256"):
+            phase = "after_verification"
+    return counts
 
 
 def trial_timing_evidence(events: list[RunEvent]) -> dict:
@@ -268,12 +335,30 @@ async def grade(files: dict[str, str], script: str, work: Path, evidence: Path, 
             "stderr": result.get("stderr", ""), "reason": result.get("error_code"), "timed_out": result.get("timed_out", False)}
 
 
+def bind_repository_issue(task: TaskSpec, key: str, guidance: Strategy | None, environment: dict) -> None:
+    """将已登记的公开题号 key 和环境标识 environment 绑定到 task，guidance 为空即同一工单对照。
+
+    完整现象保留在 task.prompt。快照只带公开标题和相同的行为约束，杜绝把测试名或参考补丁投影给模型。
+    """
+    task.issue = IssueSnapshot(
+        verification_mode="strict",
+        id=uuid5(NAMESPACE_URL, "swebench:" + key), revision=1, description=task.prompt,
+        actual=task.prompt.strip().splitlines()[0][:200], expected="按上面的公开问题修复相关行为。",
+        constraints="保持其他行为正常，不修改已有测试。",
+        criteria=[{"id": "issue", "text": "检查原问题和修复后的行为。"}],
+        commands={}, timeout_seconds=30.0, environment_digest=fingerprint(environment),
+    )
+    task.guidance = GuidanceStamp(strategy=guidance, digest=guidance_digest(guidance)) if guidance else None
+
+
 async def evaluate(suite_path: Path, config: RunConfig, experiment: Experiment, runs_root: Path, work_root: Path,
                    api_key: str, *, client_factory=None, transport=None, preflight_only: bool = False,
                    swe_python: Path | None = None, required_preflight: str | None = None,
                    campaign_budget=None, campaign_phase: str | None = None, frozen_schedule: list[dict] | None = None,
                    progress=None, completed_schedule: list[dict] | None = None,
-                   preflight_certificate_sha256: str | None = None, grader_http_cache: Path | None = None) -> dict:
+                   preflight_certificate_sha256: str | None = None, grader_http_cache: Path | None = None,
+                   repository_guidance: dict[str, Strategy | None] | None = None,
+                   request_guard=None, local_images_only: bool = False) -> dict:
     """冻结并执行有界对照，返回报告并逐次保存；api_key只交模型，None客户端工厂使用真实适配器。
 
     runs_root保存普通Run及报告；work_root必须在其外，专属副本不自动删除。
@@ -286,6 +371,9 @@ async def evaluate(suite_path: Path, config: RunConfig, experiment: Experiment, 
     preflight_certificate_sha256 绑定持久检查点的证书摘要；None 用于独立批次的新证书。
     progress为可选同步只读进度回调；每次报告保存后接收当前report，不得发起模型请求。
     grader_http_cache 可指定获批的公开 HTTPS 响应目录，仅挂入独立评分器，None 走原无网环境。
+    repository_guidance 为空时保留普通仓库任务。显式映射须覆盖全部组，值为 None 的组只接收同一工单。
+    request_guard 可为仓库研究提供独占的跨代请求账本，不能同时使用批次计价。
+    local_images_only 为真时缺少固定镜像直接失败，不会自动下载。
     """
     suite_path = suite_path.resolve(strict=True)
     suite = Suite.model_validate_json(suite_path.read_bytes())
@@ -295,6 +383,13 @@ async def evaluate(suite_path: Path, config: RunConfig, experiment: Experiment, 
     if not selected:
         raise ValueError("所选划分没有任务")
     repository_cases = any(case.backend == "swebench" for case in selected)
+    if repository_guidance is not None and (
+        set(repository_guidance) != set(experiment.group_ids)
+        or any(g.executor != "agent_harness" for g in experiment.groups)
+        or any(k is not None and not isinstance(k, Strategy) for k in repository_guidance.values())
+        or any(c.backend != "swebench" for c in selected)
+    ):
+        raise ValueError("仓库工单策略必须逐组指定，且只接受内部执行器和冻结策略")
     public_self_test = any(group.context_policy == "hybrid_budgeted_verified_handoff" for group in experiment.groups)
     if public_self_test and any(case.backend != "swebench" for case in selected):
         raise ValueError("经自测的预算收尾需要仓库题的公开自测环境")
@@ -311,8 +406,29 @@ async def evaluate(suite_path: Path, config: RunConfig, experiment: Experiment, 
     if experiment.kind == "memory" and (config.limits.max_model_turns > 6 or config.limits.max_http_attempts_per_turn != 1):
         raise ValueError("首轮记忆对照每试次至多6次模型调用，每轮只允许一次HTTP尝试")
     config = config.freeze_models()
-    if experiment.max_cost_cents is not None:
-        validate_billing_config(config)
+    plan = resolve(config)
+    composition = plan.snapshot()
+    profiles = {group.id: context_profile(group.context_policy) for group in experiment.groups} if experiment.kind == "context" else {}
+    # 整批先验证各个 Harness 分组，避免先消耗可用组的预算，再发现后续组缺少工具。
+    check_tools(config, plan)
+    for group in experiment.groups:
+        if group.executor == "agent_harness" and group.id in profiles:
+            trial_context = config.context.model_copy(update=profiles[group.id])
+            check_tools(config.model_copy(update={"context": trial_context}), plan)
+    if experiment.kind == "memory":
+        if not plan.has_service("memory.factory"):
+            raise CompositionError("记忆评测需要提供 memory.factory 的插件")
+        missing = {"memory_get", "memory_search", "ask_user_question"} - plan.contributions("tools").keys()
+        if missing:
+            raise CompositionError("记忆对照缺少工具 " + "、".join(sorted(missing)))
+    tariff = None  # 未配置费用上限时仅按调用、用量和时限接纳。
+    if request_guard is not None and (
+        campaign_budget is not None or experiment.max_cost_cents or experiment.max_cost_credits
+        or repository_guidance is None or not required_preflight or preflight_only
+    ):
+        raise ValueError("独立研究账本只能用于已预检的仓库策略试次，不能叠加其他账本")
+    if experiment.max_cost_cents is not None or experiment.max_cost_credits is not None:
+        tariff = validate_billing_config(config, credits=experiment.max_cost_credits is not None)
         if repository_cases and not (preflight_only or required_preflight or client_factory or transport):
             raise ValueError("费用受控仓库评测须绑定先前通过的零模型预检")
     batch = str(uuid4())
@@ -334,12 +450,17 @@ async def evaluate(suite_path: Path, config: RunConfig, experiment: Experiment, 
             frozen.append({**case.model_dump(), "files": files_at(paths[0]), "solution": files_at(paths[1]), "script": paths[2].read_text(encoding="utf-8")})
     source_root = Path(__file__).resolve().parents[1]
     runtime_hashes = {path.relative_to(source_root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest() for path in source_root.rglob("*.py")}
-    profiles = {group.id: context_profile(group.context_policy) for group in experiment.groups} if experiment.kind == "context" else {}
     protocol = {"suite": suite.model_dump(), "frozen": frozen, "config": config.model_dump(mode="json"),
+                "composition": composition,
                 "context_profiles": profiles,
                 "experiment": experiment.model_dump(), "runtime_hashes": runtime_hashes,
                 "environment": {"python": sys.version, "executable": sys.executable, "platform": platform.platform(),
                                 "packages": {name: version(name) for name in ("pydantic", "httpx", "fastapi")}}}
+    if repository_guidance is not None:
+        protocol["repository_guidance"] = {
+            name: {"strategy": key.model_dump(mode="json") if key else None, "digest": guidance_digest(key) if key else None}
+            for name, key in repository_guidance.items()
+        }
     schedule = trial_schedule([case.id for case in selected], experiment, repository_cases)
     if frozen_schedule is not None:
         expected = sorted((row["case_id"], row["strategy"], row["repeat"]) for row in schedule)
@@ -351,8 +472,10 @@ async def evaluate(suite_path: Path, config: RunConfig, experiment: Experiment, 
     protocol_path = directory / "protocol.json"
     report = {"id": batch, "name": suite.name, "suite_version": suite.version, "provenance": suite.provenance,
               "protocol_sha256": fingerprint(protocol), "created_at": datetime.now(UTC).isoformat(),
-              "mode": "preflight" if preflight_only else "scripted" if client_factory or transport else "real_model",
+              **model_provenance(composition["services"]["model.factory"], preflight=preflight_only,
+                                 injected_client=client_factory is not None, injected_transport=transport is not None),
               "state": "incomplete", "stop_reason": None, "experiment": experiment.model_dump(),
+              "provider": config.provider, "provider_name": config.custom_providers[config.provider].name if config.provider else None,
               "model": config.requested_model, "cases": [case.model_dump() for case in selected],
               "context_profiles": profiles,
               "schedule": schedule, "trials": [], "preflight": [], "active_trial": None, "environments": {}}
@@ -365,14 +488,14 @@ async def evaluate(suite_path: Path, config: RunConfig, experiment: Experiment, 
     if experiment.kind == "memory":
         report.update(consolidations=[], active_consolidation=None)
     budget = None
-    if experiment.max_cost_cents is not None:
+    if tariff is not None:
         if campaign_budget is not None and not preflight_only:
             budget = campaign_budget
             budget.bind(campaign_phase, report, lambda: checkpoint())
         else:
-            budget = BatchBudget(experiment, report, lambda: checkpoint())
+            budget = BatchBudget(experiment, report, lambda: checkpoint(), tariff)
         protocol["billing"] = {key: value for key, value in budget.state.items()
-                               if key in {"limit_usd_picos", "reservation_usd_picos", "pricing_url", "pricing_model", "peak_usd_picos_per_token"}}
+                               if key in {f"limit_{tariff.unit}", f"reservation_{tariff.unit}", "pricing_url", "pricing_model", f"peak_{tariff.unit}_per_token"}}
     if required_preflight is not None:
         protocol["required_preflight"] = required_preflight
     protocol_path.write_text(json.dumps(protocol, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -420,7 +543,8 @@ async def evaluate(suite_path: Path, config: RunConfig, experiment: Experiment, 
                 environments[case["id"]] = environment
                 try:
                     expected_environment = previous["environments"][case["id"]] if previous else None
-                    report["environments"][case["id"]] = await environment.prepare(expected_environment)
+                    options = {"local_images_only": True} if local_images_only else {}
+                    report["environments"][case["id"]] = await environment.prepare(expected_environment, **options)
                 except (ValueError, RuntimeError, OSError) as error:
                     report.update(state="stopped", stop_reason="preflight_environment")
                     report["preflight_error"] = {"case_id": case["id"], "reason": str(error)}
@@ -446,6 +570,15 @@ async def evaluate(suite_path: Path, config: RunConfig, experiment: Experiment, 
                 outcomes["baseline_valid"] = outcomes["baseline"]["status"] == "failed"
             report["preflight"].append({"case_id": case["id"], **outcomes})
             checkpoint()
+            if case["backend"] == "swebench":
+                for variant in ("baseline", "reference"):
+                    result = outcomes[variant]
+                    if result["status"] == "error":
+                        # 评分进程中断时没有正式测试结论，同一题可在环境恢复后再预检。
+                        report.update(state="stopped", stop_reason="preflight_environment")
+                        report["preflight_error"] = {"case_id": case["id"], "variant": variant,
+                                                     "reason": result.get("reason") or "grading_process_failed"}
+                        return report
             if outcomes["reference"]["status"] != "passed" or not outcomes["baseline_valid"]:
                 report.update(state="stopped", stop_reason="invalid_case")
                 return report
@@ -534,6 +667,8 @@ async def evaluate(suite_path: Path, config: RunConfig, experiment: Experiment, 
             if verify_entry:
                 trial_config.system_prompt = (trial_config.system_prompt or "") + "\n" + GUIDE
             task = prepare_task(case["prompt"], workspace, python_executable=sys.executable)
+            if repository_guidance is not None:
+                bind_repository_issue(task, case["id"], repository_guidance[group.id], report["environments"][case["id"]])
             manifest = RunManifest(run_id=UUID(planned["run_id"]), task=task, config=trial_config)
             validate_execution(manifest, api_key)
             if experiment.kind == "memory":
@@ -548,14 +683,18 @@ async def evaluate(suite_path: Path, config: RunConfig, experiment: Experiment, 
             agent_started = time.monotonic()
             native_evidence = {}
             if group.executor == "mini_swe_agent":
-                if environment is None or budget is None:
-                    raise ValueError("外部基线需要固定仓库环境与请求账本")
+                if environment is None:
+                    raise ValueError("外部基线需要固定仓库环境")
                 from agent_harness.evaluation.mini import run_mini
                 result, native_evidence = await run_mini(trial_config, environment, workspace, planned["run_id"],
                     case["prompt"], budget, api_key, directory / (planned["run_id"] + ".trajectory.json"), transport=transport)
             else:
+                # 对照组的收尾行为由冻结的 context_profile 决定。关闭日常任务的自动介入，
+                # 避免无收尾组也被强制切换为只读答复；仓库入口仍使用独立的 delivery 判断。
                 outcome = await run_task(manifest, runs_root, api_key, model_client=client_factory() if client_factory else None,
-                                         executor=executor, transport=transport, model_request_guard=budget)
+                                         executor=executor, transport=transport,
+                                         model_request_guard=budget if request_guard is None else request_guard,
+                                         local_progress_enabled=False)
                 result = outcome.result
             agent_seconds = time.monotonic() - agent_started
             trial_cost = budget.run_cost(planned["run_id"]) if budget is not None else None
@@ -597,6 +736,7 @@ async def evaluate(suite_path: Path, config: RunConfig, experiment: Experiment, 
                    "execution_status": result.execution_status, "stop_reason": result.stop_reason, "grade": grading,
                    "needs_input": result.execution_status == "waiting_input", "duration_seconds": time.monotonic() - started,
                    "model_calls": result.model_turns, "http_attempts": result.http_attempts, "tool_calls": result.tool_calls,
+                   "connect_retries": result.connect_retries,
                    "known_tokens": result.usage.total_tokens, "usage_complete": result.usage_complete, "cost": trial_cost, "run_available": group.executor == "agent_harness",
                    "executor": group.executor, "context_policy": group.context_policy,
                    "preparation_seconds": preparation_seconds, "agent_seconds": agent_seconds,
@@ -619,8 +759,13 @@ async def evaluate(suite_path: Path, config: RunConfig, experiment: Experiment, 
                                                     for event in history.events),
                    "compression_applied": any(action in {"offload", "mask", "summary"} for action in context_actions),
                    **native_evidence}
+            if repository_guidance is not None:
+                row["repository_guidance"] = protocol["repository_guidance"][group.id]
+                row["guidance_turns"] = [event.payload["model_turn"] for event in history.events
+                                         if event.type == "model_request_started" and event.payload.get("guidance_applied")]
             if verify_entry:
                 row["entry"] = executor.delivery.final(patch) if patch is not None else {"status": "unverified"}
+                row["entry"]["execution_requests"] = entry_request_counts(history.events)
                 row["success"] = row["success"] and row["entry"]["status"] == "verified"
             if public_self_test:
                 row["public_self_test"] = current_test or {"status": "not_run", "reason": "candidate_changed" if self_test_events else None}
@@ -637,7 +782,8 @@ async def evaluate(suite_path: Path, config: RunConfig, experiment: Experiment, 
                            comparison_valid=result.usage_complete and grading["status"] != "error"
                            and result.cleanup_status in {"complete", "not_needed"})
             # 内部宿主、外部适配器及检查点故障不属于模型能力失败；原评分和日志仍完整保留。
-            infrastructure_failed = result.stop_reason in {"internal_error", "mini_adapter_error", "budget_checkpoint_error", "campaign_paused"}
+            infrastructure_failed = result.stop_reason in {"internal_error", "tool_internal_error", "cleanup_unconfirmed", "repository_environment_error",
+                                                          "mini_adapter_error", "budget_checkpoint_error", "campaign_paused"}
             if infrastructure_failed:
                 row["comparison_valid"] = False
             report["trials"].append(row)

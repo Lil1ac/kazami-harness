@@ -79,6 +79,29 @@ def test_manual_run_persistent_origin_notifications_and_idempotence(tmp_path: Pa
     asyncio.run(scenario())
 
 
+def test_rule_keeps_models_selected_when_saved(tmp_path: Path):
+    """用 tmp_path 隔离宿主，确保自动化保存后切换全局默认不会更改已有规则。"""
+    async def scenario():
+        """创建继承主模型的规则、修改宿主选择并通过正常试跑入口核对实际绑定。"""
+        app, _, _ = application(tmp_path, [reply(text="已完成")])
+        manager = app.state.manager
+        async with app.router.lifespan_context(app), httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+            manager.run_config.generation.reasoning_effort = "high"
+            rule = (await client.post("/api/automations", json=definition())).raise_for_status().json()
+            previous = manager.run_config
+            assert rule["definition"]["task"]["config"]["provider"] == previous.provider
+            manager.run_config = previous.model_copy(update={"provider": "custom-secondary", "requested_model": "fixture-review"}).inherit_generation(previous)
+            assert (await action(client, rule, "run")).is_success
+            fire = await settled(client, app, rule)
+            assert fire["status"] == "completed", fire
+            run = (await client.get("/api/runs/" + fire["run_id"])).json()
+            assert run["config"]["provider"] == previous.provider
+            assert run["config"]["requested_model"] == previous.requested_model
+            assert run["config"]["generation"]["reasoning_effort"] == "high"
+
+    asyncio.run(scenario())
+
+
 def test_exact_command_grant_and_revocation(tmp_path: Path):
     """宿主显式开启后精确命令可自动执行；撤销后旧授权不能用于后续运行。"""
     async def scenario():

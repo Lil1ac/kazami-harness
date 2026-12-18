@@ -5,7 +5,15 @@
   gap: 10px;
   min-width: 0;
 }
+.runtime-diagnostic {
+  color: var(--danger);
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
 .runtime-output-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   justify-self: start;
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -22,32 +30,74 @@
 .runtime-output-link:hover {
   background: var(--hover);
 }
-.runtime-output-link span {
+.runtime-output-link span:not(.anticon) {
   color: var(--muted);
   padding-inline-start: 4px;
 }
+.runtime-dispatch {
+  justify-self: end;
+}
+.runtime-forwarded summary {
+  width: fit-content;
+  margin: 0 0 6px auto;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.runtime-forwarded .runtime-message {
+  margin: 8px 0 0 auto;
+}
 .runtime-message {
-  margin-left: auto;
-  width: min(90%, 650px);
+  --receipt-color: var(--accent);
+  justify-self: end;
+  width: min(92%, 590px);
   min-width: 0;
-  padding: 10px 14px;
-  background: var(--raised);
-  border-radius: 10px;
+  padding: 10px 14px 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-inline-start: 3px solid var(--receipt-color);
+  border-radius: 4px 12px 12px 4px;
+}
+.runtime-message[data-delivery='next'] {
+  --receipt-color: var(--muted);
+}
+.runtime-message[data-status='processed'] {
+  --receipt-color: var(--success);
 }
 .runtime-message-heading {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px;
-  margin-bottom: 5px;
+  gap: 4px 12px;
+  margin-bottom: 6px;
   color: var(--muted);
   font-size: 12px;
 }
+.runtime-message-heading strong,
+.receipt-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.runtime-message-heading strong {
+  color: var(--receipt-color);
+}
+.runtime-message-heading .ant-btn,
+.runtime-message-heading a {
+  margin-left: auto;
+  color: var(--accent);
+  font-size: 12px;
+}
 .runtime-message-body {
+  max-height: 12rem;
+  overflow: auto;
+  line-height: 1.7;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .runtime-message p {
+  color: var(--danger);
+  overflow-wrap: anywhere;
   margin: 6px 0;
   font-size: 12px;
 }

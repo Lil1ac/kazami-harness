@@ -268,6 +268,9 @@ def test_invalid_context_configuration_is_safe_and_creates_no_records(context_we
         ]
         async with context_client(context_web_config, model) as client:
             initial = (await client.get("/api/options")).json()["config"]["context"]
+            # 启动服务会初始化工作项数据库。记录启动时的实际文件集合，拒绝请求不得增加任何运行目录。
+            root = context_web_config.project_dir / "records"
+            baseline = set(root.rglob("*"))
             for policy in invalid:
                 response = await submit_run(client, json={
                     "prompt": "应在启动前拒绝", "workspace_id": "sample", "config": {"context": policy},
@@ -275,8 +278,7 @@ def test_invalid_context_configuration_is_safe_and_creates_no_records(context_we
                 assert response.status_code in {400, 422}, response.text
                 assert set(response.json()) == {"error"}
                 assert SECRET not in response.text
-                root = context_web_config.project_dir / "records"
-                assert not root.exists() or not list(root.iterdir())
+                assert set(root.rglob("*")) == baseline
             assert (await client.get("/api/options")).json()["config"]["context"] == initial
             assert model.requests == []
 

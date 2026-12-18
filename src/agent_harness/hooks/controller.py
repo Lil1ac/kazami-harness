@@ -281,9 +281,9 @@ class HookController:
                 raise TaskError("hook_denied", output["reason"])
         return outputs
 
-    async def tool(self, name: str, arguments_json: str, operation) -> dict:
-        """包裹已校验工具 operation，返回原结果与反馈；后处理审批时保留原回执，绝不重执行。"""
-        origin = self.resume_operation or {"kind": "tool", "logical_run": self.logical_run, "model_turn": self.context.request_turn, "call_id": self.executor.call_id, "name": name, "arguments_json": arguments_json}
+    async def tool(self, name: str, arguments_json: str, operation, *, call_id: str) -> dict:
+        """将 operation 和参数绑定到 call_id，返回原回执与 Hook 反馈；接续沿用已冻结的原始身份。"""
+        origin = self.resume_operation or {"kind": "tool", "logical_run": self.logical_run, "model_turn": self.context.request_turn, "call_id": call_id, "name": name, "arguments_json": arguments_json}
         self.resume_operation = None
         previous_origin, self.origin = self.origin, origin
         key, state = self.checkpoint(origin)

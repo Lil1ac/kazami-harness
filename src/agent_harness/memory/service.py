@@ -454,7 +454,7 @@ def applicability(item: dict, workspace: Path, root: Path, git: dict) -> str | N
             Workspace(workspace, root).resolve(item["details"]["target"], must_exist=True)
         except WorkspaceError:
             return "参考入口不可用"
-    if item["type"] == "fact" and item["evidence_refs"]:
+    if (item["type"] == "fact" or item["type"] == "experience" and item["origin"] == "run_experience") and item["evidence_refs"]:
         try:
             current = file_fingerprints(workspace, root, [ref["path"] for ref in item["evidence_refs"]])
             if current != item["evidence_refs"]:

@@ -25,8 +25,10 @@ async def guard_tool_result(session: Session) -> Proceed | Wait | Abort:
     if code in HALT_HOOK_ERRORS or code in MCP_HALT_ERRORS:
         result.final_answer = error["message"]
         return Abort("failed", code, "skipped_hook_failure")
+    if code == "repository_environment_error":
+        return Abort("failed", code, "skipped_error")
     if result.cleanup_status in {"unknown", "incomplete"}:
-        return Abort("failed", "process_cleanup_failed", "skipped_cleanup")
+        return Abort("failed", "cleanup_unconfirmed" if code == "cleanup_unconfirmed" else "process_cleanup_failed", "skipped_cleanup")
     public_test = (step.result.get("data") or {}).get("public_self_test")
     if isinstance(public_test, dict) and public_test.get("reason") == "self_test_environment":
         return Abort("failed", "self_test_environment", "skipped_stage")

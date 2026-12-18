@@ -5,6 +5,7 @@ import type {
   ProjectReview,
   RunConfig,
   RunEvent,
+  RunIssue,
   RunView,
   JobView,
   VerificationResult,
@@ -71,7 +72,23 @@ export const config: RunConfig = {
     max_file_write_bytes: 1048576,
   },
 };
+// 通过宿主接口返回的测试目录，可用局部覆写模拟自定义组合。
+const composition: OptionsResponse['composition'] = {
+  profile: 'workbench', fingerprint: '1'.repeat(64), stages: [], roles: {},
+  services: {'memory.factory': 'runtime.memory', 'skills.library': 'runtime.skills', 'mcp.factory': 'runtime.mcp', 'hooks.factory': 'runtime.hooks', 'agent.delegation': 'runtime.subagents', 'agent.teams': 'runtime.teams'},
+  plugins: ['runtime.memory', 'runtime.skills', 'runtime.mcp', 'runtime.hooks', 'runtime.subagents', 'runtime.teams'].map(
+    /* 测试使用同一组可复现版本。 */ (id) => ({ id, version: '1' }),
+  ),
+};
 export const options: OptionsResponse = {
+  composition,
+  tool_catalog: [
+    { id: 'read_file', label: '读取文件', plugin: 'tools.files' },
+    { id: 'search_files', label: '搜索内容', plugin: 'tools.files' },
+    { id: 'write_file', label: '写入文件', plugin: 'tools.files' },
+    { id: 'edit_file', label: '局部编辑文件', plugin: 'tools.files' },
+    { id: 'run_command', label: '执行命令', plugin: 'tools.commands' },
+  ],
   config,
   model_providers: {
     'custom-fixture': { name: '测试网关', default_model: 'fixture-model', models: ['offline-custom'], base_url: 'https://fixture.example.test/v1', version: 'a'.repeat(64), api_key_env: 'HARNESS_TEST_MODEL_KEY', auth: 'bearer', enabled: true, key_configured: true },
@@ -82,9 +99,19 @@ export const options: OptionsResponse = {
   active_run_ids: [],
 };
 
+/** 生成可修订的工单快照；默认没有绑定命令，用于核对项目回归与工单待验证可同时出现。 */
+export function makeIssue(): RunIssue {
+  return {
+    verification_mode: 'strict', id: 'issue-a', revision: 1, description: '旧版本中文显示异常', actual: '中文转义', expected: '显示中文',
+    steps: '', affected_version: 'v2.7', constraints: '不修改接口', commands: {}, timeout_seconds: 30,
+    criteria: [{ id: 'read', text: '中文可读', checks: [] }],
+  };
+}
+
 /** 构造独立任务视图；覆盖项只修改顶层，嵌套状态由调用方明确复制。 */
 export function makeRun(overrides: Partial<RunView> = {}): RunView {
   return {
+    composition,
     run_id: 'run-a',
     prompt: '统计日志',
     workspace: '/workspace',
@@ -123,6 +150,7 @@ export function makeRun(overrides: Partial<RunView> = {}): RunView {
       stop_reason: 'final_answer',
       model_turns: 1,
       http_attempts: 1,
+      connect_retries: 0,
       tool_calls: 0,
       final_answer: '执行完成',
       artifacts: [],

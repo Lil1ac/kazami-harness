@@ -212,12 +212,16 @@ def test_transient_status_then_success_keeps_single_model_turn():
     assert attempts == [1, 2]
 
 
-@pytest.mark.parametrize("exception_type", [httpx.ConnectError, httpx.ReadTimeout])
-def test_transient_transport_failure_is_retried_and_sanitized(exception_type):
-    """验证连接错误和读取超时有限重试，最终错误不泄露底层异常正文。"""
+@pytest.mark.parametrize("exception_type,expected", [
+    (httpx.ConnectError, 3), (httpx.ConnectTimeout, 3), (httpx.ReadTimeout, 1), (httpx.ReadError, 1),
+    (httpx.WriteTimeout, 1)])
+def test_transport_retry_stops_at_send_boundary(exception_type, expected):
+    """模拟 exception_type，验证传输次数 expected 与 HTTP 次数分开，错误不回显正文。"""
     attempts = []
+    connections = []
     def handler(request):
         """抛出当前用例指定的网络异常，并在正文中放入敏感标记以检查脱敏。"""
+        connections.append(1)
         raise exception_type(SECRET, request=request)
     with pytest.raises(ModelError) as error:
         invoke(
@@ -226,9 +230,43 @@ def test_transient_transport_failure_is_retried_and_sanitized(exception_type):
         )
     assert error.value.code == "model_transport"
     assert SECRET not in str(error.value)
-    assert attempts == [1, 2]
+    assert attempts == [1] and len(connections) == expected
     assert error.value.transport_diagnostic == {"stage": "request", "exception_type": exception_type.__name__, "received_content": False}
     assert SECRET not in str(error.value.transport_diagnostic)
+
+
+def test_connection_recovers_without_replaying_sent_request():
+    """一次逻辑请求可在发送前恢复两次；发送头之后即使底层误报建连失败也不重放。"""
+    from agent_harness.providers.connection import connection_observer
+    notifications = []
+    attempts = []
+
+    async def transient(request):
+        """前两次建立连接失败，第三次返回有效流；request 的凭据不进入观察器。"""
+        if len(notifications) < 2:
+            raise httpx.ConnectTimeout(SECRET, request=request)
+        return model_stream_response(200, json=envelope())
+
+    async def sent(request):
+        """记录 request 进入写入阶段后模拟传输误分类。"""
+        await request.extensions["trace"]("http11.send_request_headers.started", {})
+        raise httpx.ConnectError(SECRET, request=request)
+
+    def observe(number, kind):
+        """保存额外建连序号 number 和异常名 kind，核对次数与脱敏。"""
+        notifications.append((number, kind))
+
+    token = connection_observer.set(observe)
+    try:
+        response = invoke(transient, config=configured_run(limits=RunLimits(max_http_attempts_per_turn=1)),
+                          on_attempt=attempts.append)
+        assert response.message["content"] == "已完成" and attempts == [1]
+        with pytest.raises(ModelError):
+            invoke(sent, on_attempt=attempts.append)
+        assert attempts == [1, 1]
+        assert notifications == [(1, "ConnectTimeout"), (2, "ConnectTimeout")]
+    finally:
+        connection_observer.reset(token)
 
 
 def test_transport_protocol_error_is_not_retried():

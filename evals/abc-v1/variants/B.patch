@@ -1,0 +1,551 @@
+diff --git a/src/agent_harness/context/builder.py b/src/agent_harness/context/builder.py
+--- a/src/agent_harness/context/builder.py
++++ b/src/agent_harness/context/builder.py
+@@ -17,6 +17,37 @@
+ 
+ # 固定计量版本：仅编码 messages/tools，不包含供应商 HTTP 请求的其他字段。
+ SERIALIZATION = "json_utf8_v1"
++
++
++def wire_bytes(value: object) -> int:
++    """按固定的输入序列化协议计算 value 的 UTF-8 字节数。非 JSON 对象和非法浮点值抛出异常。"""
++    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8"))
++
++
++def source_bytes(messages: list[dict], tools: list[dict]) -> dict[str, int]:
++    """按最终投影 messages 与实际工具定义 tools 分摊字节，返回无正文的互斥分类。
++
++    每条消息及定义连同自身 JSON 包装完整计入一类，外层结构和元素间逗号计入 framing。
++    工具回执按同批调用编号归类，未知名称合并到 other_tools；历史正文里的任意编号不参与匹配。
++    汇总值等于 json_utf8_v1 的 input_bytes，不包含 HTTP 外围，不推测供应商缓存或 token。
++    """
++    # 固定名称集合可避免把动态工具名或用户材料带入统计。
++    tracked = {"read_file", "search_files", "run_command", "read_context"}
++    counts = dict(system=0, user=0, assistant=0, read_file=0, search_files=0, run_command=0,
++                  read_context=0, other_tools=0, definitions=0,
++                  framing=wire_bytes({"messages": [], "tools": []}) + max(0, len(messages) - 1) + max(0, len(tools) - 1))
++    calls = {}
++    for message in messages:
++        role = message.get("role")
++        if role == "tool":
++            name = calls.get(message.get("tool_call_id"))
++            category = name if name in tracked else "other_tools"
++        else:
++            calls = {call["id"]: call["function"]["name"] for call in message.get("tool_calls") or []}
++            category = role if role in {"system", "user", "assistant"} else "other_tools"
++        counts[category] += wire_bytes(message)
++    counts["definitions"] = sum(map(wire_bytes, tools))
++    return counts
+ 
+ 
+ def project_followup_history(messages: list[dict], *, strip_reasoning: bool) -> tuple[list[dict], bool]:
+@@ -259,16 +290,16 @@
+     def _measure(self, messages: list[dict], tools: list[dict], model_turn: int,
+                  purpose: str, raw_input_bytes: int | None) -> ModelInput:
+         """计量已独占的消息和工具，返回发送副本；轮号、用途和压缩前字节用于诊断。"""
+-        encoded = json.dumps({"messages": messages, "tools": tools}, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
++        size = wire_bytes({"messages": messages, "tools": tools})
+         policy = self._config.context
+         token_limit = None if policy.model_context_tokens is None else (
+             policy.model_context_tokens - self._config.limits.model_max_output_tokens - policy.token_safety_margin
+         )
+-        estimated = math.ceil((len(encoded) * self.token_ratio + len(messages) * 8) * 1.15)
++        estimated = math.ceil((size * self.token_ratio + len(messages) * 8) * 1.15)
+         check = ContextCheck(
+-            model_turn=model_turn, input_bytes=len(encoded), max_input_bytes=policy.max_input_bytes,
++            model_turn=model_turn, input_bytes=size, max_input_bytes=policy.max_input_bytes,
+             message_count=len(messages), raw_input_bytes=raw_input_bytes,
+             estimated_input_tokens=estimated, max_input_tokens=token_limit, purpose=purpose,
+-            allowed=len(encoded) <= policy.max_input_bytes and (token_limit is None or estimated <= token_limit),
++            allowed=size <= policy.max_input_bytes and (token_limit is None or estimated <= token_limit),
+         )
+         return ModelInput(messages, tools, check)
+diff --git a/src/agent_harness/context/compression.py b/src/agent_harness/context/compression.py
+--- a/src/agent_harness/context/compression.py
++++ b/src/agent_harness/context/compression.py
+@@ -10,9 +10,10 @@
+ 
+ from pydantic import ValidationError
+ 
+-from agent_harness.context.builder import ContextBuilder, ModelInput, project_followup_history
++from agent_harness.context.builder import ContextBuilder, ModelInput, project_followup_history, wire_bytes
+ from agent_harness.context.archive import ContextArchive, ReadContextArguments, encode
+ from agent_harness.context.command_output import command_excerpt
++from agent_harness.context.read_checkpoint import read_batches
+ from agent_harness.context.scopes import SCOPE_TOOLS, ScopeSpan, scope_history
+ from agent_harness.providers.base import ModelError, ModelResponse
+ from agent_harness.work.planning import project_plan_history
+@@ -110,6 +111,8 @@
+         self.duplicates: dict[int, tuple[int, dict]] = {}  # 重复消息映射到较早原文和有独立引用的回执。
+         self.batch_fingerprints: dict[int, list[tuple[int, str]]] = {}  # 完整工具批的原文索引和指纹只算一次。
+         self.unprofitable: set[int] = set()  # 原文不可归档或替换更大的结果，后续轮次直接保留。
++        self.read_checkpoint: int | None = None  # 本段第一次成功批量归档的拟请求轮号；成功后不再移动缓存前缀。
++        self.segment_start = 0  # 接续时跳过冻结的祖先消息，不把前轮证据当作本段早期探索。
+ 
+ 
+     def inherit(self, parent: RunHistory, messages: list[dict], tools: list[dict]) -> None:
+@@ -120,6 +123,7 @@
+         """
+         from agent_harness.runtime.runner import AgentStopped
+ 
++        self.segment_start = len(messages)
+         if self.policy.compression == "off":
+             return
+         starts = [event for event in parent.events if event.type == "run_started"]
+@@ -553,6 +557,72 @@
+             metadata["stdout_preview"] = (data.get("stdout") or "")[-512:]
+             metadata["stderr_preview"] = (data.get("stderr") or "")[-384:]
+         return {**stub, "content": encode(shortened)}
++
++    def _archive_reads(self, messages: list[dict], prepared: ModelInput, reserve: int) -> ModelInput:
++        """按执行阶段和真实投影收益一次归档早期只读批次，返回候选输入或未变的 prepared。
++
++        messages 保持原始索引，reserve 是留给收尾的模型轮次。只在普通执行仍有工具和生成余量时
++        尝试；按序列化后的节省量衡量，不将字节差当作缓存命中或费用。写盘异常沿用原归档错误。
++        """
++        before = prepared.check.input_bytes
++        if (self.read_checkpoint is not None or self.policy.compression != "hybrid" or not self.policy.budget_projection
++                or before < 32 * 1024 or self._pressure(prepared, self.policy.trigger_ratio)
++                or self.context.result.model_turns < 12 or self.context.available("model_turns") - reserve < 6
++                or self.context.available("tool_calls") < 6 or self.context.manifest.delegation is not None
++                or (self.builder.planning is not None and self.builder.planning.state.phase != "execution")
++                or not any(tool.get("function", {}).get("name") == "read_context" for tool in prepared.tools)):
++            return prepared
++
++        groups = [g for g in message_groups(messages)
++                  if g.start >= self.segment_start and g.messages[0].get("role") == "assistant"]
++        # 移除去重锚点会令后续原文重新出现，既影响收益又会改写近期上下文。
++        excluded = set(self.replacements) | set(self.duplicates) | {anchor for anchor, _ in self.duplicates.values()}
++        for unit in self.summaries.values():
++            excluded.update(range(unit.start, unit.end))
++        candidates = []
++        for group in read_batches(groups, excluded, self.policy.keep_recent_groups):
++            batch = []
++            for index, name in group:
++                original = messages[index]
++                digest = hashlib.sha256(original["content"].encode("utf-8")).hexdigest()
++                # 在内存里预演引用，完全通过成本门槛后才写盘。发布前逐一核对实际返回的内容地址。
++                reference = f"ctx:{self.archive.manifest.run_id}:{digest}"
++                stub = self._budget_tool(original, name, reference)
++                if stub is None or (saved := wire_bytes(original) - wire_bytes(stub)) <= 0:
++                    break
++                batch.append((index, reference, stub, saved))
++            else:
++                candidates.extend(batch)
++
++        # 把重写后整个请求视作一次潜在的前缀损失。按最多六轮估计能否摊回，避免每轮滑动重写。
++        savings = sum(saved for _, _, _, saved in candidates)
++        if savings < 8192 or savings * 6 < before - savings:
++            return prepared
++        # 暂存投影，使用真实 builder 再核对一次完整结构；规划、去重等改变收益时保持原状。
++        previous = self.replacements
++        replacements = {**previous, **{i: stub for i, _, stub, _ in candidates}}
++        try:
++            self.replacements = replacements
++            projected = self.builder.build(self._project(messages), prepared.tools, prepared.check.model_turn)
++        finally:
++            self.replacements = previous
++        if before - projected.check.input_bytes != savings:
++            return prepared
++        payloads = [messages[i]["content"].encode("utf-8") for i, _, _, _ in candidates]
++        if self.archive.total_bytes + sum(map(len, payloads)) > self.archive.MAX_TOTAL_BYTES:
++            return prepared
++        for raw, (_, expected, _, _) in zip(payloads, candidates, strict=True):
++            actual = self.archive.save(raw)
++            if actual is None:
++                return prepared
++            if actual != expected:
++                raise ValueError("只读历史归档引用与原件不符")
++        for index, reference, _, saved in candidates:
++            self._record("offload", index, index + 1, reference, before, before - saved, reason="read_checkpoint")
++            before -= saved
++        self.replacements = replacements
++        self.read_checkpoint = prepared.check.model_turn
++        return projected
+ 
+     def _fit_budget(self, messages: list[dict], tools: list[dict], prepared: ModelInput) -> ModelInput:
+         """以已压缩的 prepared 为起点，为 messages/tools 成组保留可回读证据并返回新投影。
+@@ -770,6 +840,7 @@
+             return self.builder.build(self._project(messages), tools, self.context.result.model_turns + 1,
+                                       raw_input_bytes=raw_bytes)
+         prepared = self.builder.build(self._project(messages), tools, self.context.result.model_turns + 1)
++        prepared = self._archive_reads(messages, prepared, reserve_model_turns)
+         if self._pressure(prepared, self.policy.trigger_ratio):
+             self._mask(messages, tools)
+             prepared = self.builder.build(self._project(messages), tools, self.context.result.model_turns + 1)
+diff --git a/src/agent_harness/context/read_checkpoint.py b/src/agent_harness/context/read_checkpoint.py
+new file mode 100644
+--- /dev/null
++++ b/src/agent_harness/context/read_checkpoint.py
+@@ -0,0 +1,92 @@
++"""为混合预算投影选择可整批归档的早期只读结果；不访问工作区或改变工具行为。"""
++
++import json
++import os
++from typing import TYPE_CHECKING
++
++if TYPE_CHECKING:
++    from agent_harness.context.compression import InputUnit
++
++# 以完整助手批次计龄，不能因为同一轮并发读取多个文件而提前淘汰。
++RECENT_BATCHES = 8
++
++
++def _path(value: str) -> str:
++    """将工具报告的 value 规范为本机比较键；仅用于保护同一路径，不解析链接或重新读取文件。"""
++    return os.path.normcase(os.path.normpath(value))
++
++
++def _editable_sources(groups: list["InputUnit"]) -> tuple[set[str], set[str]]:
++    """从原始助手批次 groups 收集写入目标和版本，返回须保留正文的路径与 SHA-256 集合。
++
++    失败的修改也要保留其依据。尝试从参数和回执两边取路径，后者通常已规范成相对路径。
++    无效参数没有可靠目标，仍可保护对应失败批次及最近一次实际读到的文件。
++    """
++    paths, versions = set(), set()
++    latest = None
++    for group in groups:
++        calls = {call["id"]: call["function"] for call in group.messages[0].get("tool_calls") or []}
++        for message in group.messages[1:]:
++            function = calls[message["tool_call_id"]]
++            name = function["name"]
++            if name not in {"edit_file", "write_file", "read_file"}:
++                continue
++            try:
++                receipt = json.loads(message["content"])
++            except (KeyError, ValueError, TypeError):
++                receipt = None  # 无效回执所在批次已被 message_groups 保护，仍须检查修改参数。
++            data = receipt.get("data") if isinstance(receipt, dict) else None
++            path = data.get("path") if isinstance(data, dict) else None
++            if name == "read_file":
++                if isinstance(path, str) and receipt.get("ok") is True:
++                    latest = _path(path)
++                continue
++            if isinstance(path, str):
++                paths.add(_path(path))
++            try:
++                args = json.loads(function["arguments"])
++            except (KeyError, ValueError, TypeError):
++                continue  # 参数解析失败时只信任宿主回执，不能猜测编辑目标。
++            if isinstance(args, dict):
++                if isinstance(args.get("path"), str):
++                    paths.add(_path(args["path"]))
++                if isinstance(args.get("expected_sha256"), str):
++                    versions.add(args["expected_sha256"])
++    if latest is not None:
++        paths.add(latest)
++    return paths, versions
++
++
++def read_batches(groups: list["InputUnit"], excluded: set[int], keep: int) -> list[list[tuple[int, str]]]:
++    """从本段原始助手批次 groups 选出较早、全部成功且仅含读文件或搜索的批次。
++
++    excluded 是已投影或被后续去重依赖的原始消息索引。keep 为策略保留批数，最低保留最近八批。
++    返回每个可归档批次中的工具消息原始索引与名称，绝不拆开失败、混合或涉及编辑依据的批次。
++    """
++    paths, versions = _editable_sources(groups)
++    eligible = []
++    for group in groups[:-max(keep, RECENT_BATCHES)]:
++        if group.protected or len(group.messages) < 2 or any(i in excluded for i in range(group.start, group.end)):
++            continue
++        names = {call["id"]: call["function"]["name"] for call in group.messages[0]["tool_calls"]}
++        if not set(names.values()) <= {"read_file", "search_files"}:
++            continue
++        batch = []
++        for index, message in enumerate(group.messages[1:], group.start + 1):
++            name = names[message["tool_call_id"]]
++            data = json.loads(message["content"]).get("data")
++            if not isinstance(data, dict) or "context_reference" in data:
++                break
++            if name == "read_file":
++                if (not isinstance(data.get("content"), str) or not isinstance(data.get("path"), str)
++                        or _path(data["path"]) in paths or data.get("sha256") in versions):
++                    break
++            else:
++                matches = data.get("matches")
++                if not isinstance(matches, list) or not all(isinstance(m, dict) and isinstance(m.get("line"), str)
++                                                           for m in matches):
++                    break
++            batch.append((index, name))
++        else:
++            eligible.append(batch)
++    return eligible
+diff --git a/src/agent_harness/runtime/model_gateway.py b/src/agent_harness/runtime/model_gateway.py
+--- a/src/agent_harness/runtime/model_gateway.py
++++ b/src/agent_harness/runtime/model_gateway.py
+@@ -5,6 +5,7 @@
+ from functools import partial
+ from typing import TYPE_CHECKING, Protocol
+ 
++from agent_harness.context.builder import source_bytes
+ from agent_harness.execution.scheduling import capacity
+ from agent_harness.providers.base import ModelClient, ModelResponse, ModelError
+ from agent_harness.providers.connection import connection_observer
+@@ -114,6 +115,8 @@
+                 "model_turn": turn, "provider": context.manifest.config.provider,
+                 "requested_model": context.manifest.config.requested_model,
+                 "message_count": len(messages), "purpose": purpose,
++                # 只记录已接纳的最终投影。普通请求、无工具收尾和摘要均走这个入口。
++                "source_bytes": source_bytes(messages, tools),
+                 **({"input_check_seq": input_check_seq} if input_check_seq is not None else {}),
+             })
+             check_deadline()  # 同步保存账本和事件也消耗截止时间。
+diff --git a/tests/context/test_read_checkpoint.py b/tests/context/test_read_checkpoint.py
+new file mode 100644
+--- /dev/null
++++ b/tests/context/test_read_checkpoint.py
+@@ -0,0 +1,254 @@
++"""离线验证只读历史归档与最终模型输入的字节来源，不发网络请求。"""
++
++import asyncio
++from copy import deepcopy
++from hashlib import sha256
++import json
++from pathlib import Path
++
++import httpx
++import pytest
++
++from agent_harness.context import builder
++from agent_harness.context.archive import ContextArchive, ReadContextArguments
++from agent_harness.context.compression import ContextCompressor, message_groups
++from agent_harness.execution.workspace import Workspace
++from agent_harness.runtime.runner import RunContext, run_task
++from agent_harness.schemas import RunResult
++from agent_harness.storage.runs import RunStore
++from tests.context.test_compression import _call, _manifest, _response
++from tests.context.test_scopes import _batch, _tool, _unexpected_request
++from tests.helpers.streaming import model_stream_response
++
++
++# 只声明本次投影所需的归档回读；模型请求测试采用运行器的真实工具定义。
++_TOOLS = [{"type": "function", "function": {"name": "read_context"}}]
++
++
++def _compressor(root: Path, **policy) -> ContextCompressor:
++    """在隔离目录 root 创建真实日志、预算和归档，policy 覆盖默认混合策略，返回新压缩器。"""
++    manifest = _manifest(root, **policy)
++    manifest.config.limits.max_model_turns = 60
++    runs = root / "runs"
++    store = RunStore.create(runs, manifest)
++    context = RunContext(manifest, store, RunResult(run_id=manifest.run_id), deadline=float("inf"))
++    workspace = Workspace(manifest.task.workspace, runs)
++    assembler = builder.ContextBuilder(workspace, manifest.task, manifest.config)
++    return ContextCompressor(context, assembler, ContextArchive(store.run_dir, manifest))
++
++
++def _page(path: str, length: int = 1850) -> list[dict]:
++    """为相对路径 path 构造含 length 个中文字符和完整校验值的一页，返回配对消息，批间复用编号。"""
++    text = "文" * length + path
++    raw = text.encode()
++    data = dict(path=path, content=text, sha256=sha256(raw).hexdigest(), offset=0, bytes_read=len(raw),
++                next_offset=None, eof=True, newline="lf")
++    receipt = _tool("same", data)
++    result = json.loads(receipt["content"])
++    result["evidence_ref"] = {"run_id": "origin", "tool_call_id": "same"}
++    return [_batch(_call("same", "read_file", {"path": path})), {**receipt, "content": json.dumps(result, ensure_ascii=False)}]
++
++
++def _history(compressor: ContextCompressor, *, length: int = 1850) -> list[dict]:
++    """返回用 compressor 前缀、旧批次和最近八批构成的历史，length 指定每页字符数，不修改压缩器。"""
++    messages = compressor.builder.initial_messages()
++    for n in range(9):
++        messages.extend(_page(f"old{n}.py", length))
++    matches = [{"path": "lib.py", "line_number": n + 1, "line": "m" * length} for n in range(3)]
++    messages.extend([_batch(_call("same", "search_files", {"query": "m"})), _tool("same", {"matches": matches})])
++    messages.extend(_page("editing.py", length))
++    messages.extend([_batch(_call("same", "edit_file", {"path": "editing.py"})), _tool("same", {"path": "editing.py"})])
++    for n in range(8):
++        messages.extend(_page(f"recent{n}.py", 100))
++    return messages
++
++
++def _prepare(compressor: ContextCompressor, raw: list[dict], tools: list[dict] = _TOOLS) -> builder.ModelInput:
++    """按 raw 已完成批次数设置真实剩余额度，用 tools 声明构建返回投影，额外摘要请求一律失败。"""
++    compressor.context.result.model_turns = sum(m["role"] == "assistant" for m in raw)
++    compressor.context.result.tool_calls = sum(m["role"] == "tool" for m in raw)
++    return asyncio.run(compressor.prepare(raw, tools, _unexpected_request))
++
++
++def _actions(compressor: ContextCompressor) -> list[dict]:
++    """返回 compressor 单写日志中本机制已提交的动作载荷，不含原文和其他投影操作。"""
++    events = (compressor.archive.run_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()
++    return [e["payload"] for e in map(json.loads, events)
++            if e["type"] == "context_action" and e["payload"].get("reason") == "read_checkpoint"]
++
++
++def test_once_exact_readback_and_protected_history(tmp_path: Path) -> None:
++    """在 tmp_path 验证一次归档、原件分页、写入依据、近期及失败混合批次，任何断言失败即回归。"""
++    compressor = _compressor(tmp_path)
++    raw = _history(compressor)
++    # 一个并行工具失败或同批有写入时，成功读取也必须完整保留。
++    boundary = len(compressor.builder.initial_messages())
++    for name in ("write_file", "search_files"):
++        head, receipt = _page(name)
++        head["tool_calls"].append(_call("second", name, {"path": "target.py"}))
++        raw[boundary:boundary] = [head, receipt, _tool("second", {"path": "target.py"}, ok=name == "write_file")]
++    saved = deepcopy(raw)
++    before = compressor.builder.build(raw, _TOOLS, 1).check.input_bytes
++    projected = _prepare(compressor, raw)
++    actions = _actions(compressor)
++    assert raw == saved and projected.check.raw_input_bytes == before
++    assert len(actions) >= 2 and {a["kind"] for a in actions} == {"offload"}
++    assert len({a["model_turn"] for a in actions}) == 1
++    assert sum(a["before_bytes"] - a["after_bytes"] for a in actions) == before - projected.check.input_bytes
++    assert projected.messages[:boundary + 6] == raw[:boundary + 6]
++    assert projected.messages[-20:] == raw[-20:]  # 编辑前页、编辑与全部最近八批
++    assert len(message_groups(projected.messages)) == len(message_groups(raw))
++    names = set()
++    for action in actions:
++        index = action["source_start"]
++        names.add(raw[index - 1]["tool_calls"][0]["function"]["name"])
++        old = json.loads(raw[index]["content"])
++        stub = json.loads(projected.messages[index]["content"])
++        assert stub["data"]["context_reference"] == action["reference"]
++        assert stub.get("evidence_ref") == old.get("evidence_ref")
++        assert stub["data"].get("sha256") == old["data"].get("sha256")
++        assert action["source_end"] == index + 1 and stub["truncated"]
++        raw_pages = []
++        cursor = 0
++        while True:
++            page = compressor.archive.read(ReadContextArguments(reference=action["reference"], offset=cursor, max_bytes=509))
++            raw_pages.append(page["content"])
++            if page["eof"]:
++                break
++            assert page["next_offset"] > cursor
++            cursor = page["next_offset"]
++        assert "".join(raw_pages) == raw[index]["content"]
++    assert names == {"search_files", "read_file"}
++    for n in range(12):
++        raw.extend(_page(f"later{n}.py"))
++    next_request = _prepare(compressor, raw)
++    assert next_request.messages[:len(saved)] == projected.messages
++    assert _actions(compressor) == actions
++
++
++@pytest.mark.parametrize("reason", ["small", "quota", "recent", "low_budget", "no_tool", "disabled", "plain", "scoped"])
++def test_checkpoint_skips_without_benefit_or_recovery(tmp_path: Path, reason: str) -> None:
++    """在 tmp_path 按 reason 逐项阻断归档，断言未改写原件、未发布假动作且无模型调用。"""
++    compressor = _compressor(tmp_path, budget_projection=reason != "disabled",
++                             compression={"plain": "off", "scoped": "scoped"}.get(reason, "hybrid"),
++                             keep_recent_groups=30 if reason == "recent" else 3)
++    raw = _history(compressor, length=15 if reason == "small" else 1850)
++    if reason == "quota":
++        compressor.archive.MAX_TOTAL_BYTES = 7000  # 仅够保存一页，禁止半批上屏。
++    if reason == "low_budget":
++        compressor.context.manifest.config.limits.max_tool_calls = 22
++    projected = _prepare(compressor, raw, [] if reason == "no_tool" else _TOOLS)
++    assert projected.messages == raw
++    assert not _actions(compressor)
++
++
++def test_source_bytes_are_exact_for_mixed_calls_and_reused_ids(tmp_path: Path) -> None:
++    """在 tmp_path 核对复用编号、乱序回执、转义和非 ASCII 的字节分类，加总必须等于输入。"""
++    compressor = _compressor(tmp_path)
++    messages = _page("篇章.txt")
++    messages.extend([_batch(_call("same", "run_command", {}), _call("page", "read_context", {})),
++                     _tool("page", {"content": "中文\n😃\\"}), _tool("same", {"stderr": "错误"})])
++    messages.extend([_batch(_call("same", "unknown", {})), _tool("same", {"content": "extra"})])
++    for projection in (compressor.builder.build(messages, _TOOLS, 1), compressor.builder.build([], [], 2)):
++        parts = builder.source_bytes(projection.messages, projection.tools)
++        assert sum(parts.values()) == projection.check.input_bytes
++        if projection.messages:
++            for name, index in (("read_file", 1), ("read_context", 3), ("run_command", 4), ("other_tools", 6)):
++                text = json.dumps(messages[index], ensure_ascii=False, separators=(",", ":"))
++                assert parts[name] == len(text.encode())
++            assert parts["definitions"] > 0 and parts["framing"] > 0
++
++
++def test_gateway_counts_only_wire_projection(tmp_path: Path) -> None:
++    """在 tmp_path 以本地模拟传输运行一次真实工具链，校验每个发单事件与对应请求，不发送计量字段。"""
++    manifest = _manifest(tmp_path)
++    observed = []
++
++    def receive(request: httpx.Request) -> httpx.Response:
++        """记录本地 request 的最终输入，首次返回读文件调用，下一次返回模拟完成响应。"""
++        body = json.loads(request.content)
++        assert "source_bytes" not in body
++        observed.append(builder.source_bytes(body["messages"], body.get("tools", [])))
++        call = _call("read", "read_file", {"path": "small.txt"}) if len(observed) == 1 else None
++        return model_stream_response(200, json=_response("已读取" if not call else "", call))
++
++    outcome = asyncio.run(run_task(manifest, tmp_path / "runs", "offline", transport=httpx.MockTransport(receive)))
++    assert outcome.result.execution_status == "completed"
++    history = RunStore.read(tmp_path / "runs", str(manifest.run_id))
++    checks = {e.seq: e.payload for e in history.events if e.type == "context_checked"}
++    requests = [e.payload for e in history.events if e.type == "model_request_started"]
++    assert len(requests) == len(observed) == 2
++    for start, totals in zip(requests, observed, strict=True):
++        assert start["source_bytes"] == totals
++        assert sum(totals.values()) == checks[start["input_check_seq"]]["input_bytes"]
++    assert observed[0]["read_file"] == 0 < observed[1]["read_file"]
++
++
++def test_duplicate_anchor_and_failed_edit_remain_visible(tmp_path: Path) -> None:
++    """在 tmp_path 创建真实去重锚点和一次版本冲突，确认归档不遮住可见原文及编辑依据。"""
++    compressor = _compressor(tmp_path)
++    raw = _history(compressor)
++    first = len(compressor.builder.initial_messages())
++    page = json.loads(raw[first + 3]["content"])["data"]
++    # 失败编辑的路径与回执写法可以不同，完整版本号相同也应保留。
++    args = {"path": "./alias.py", "expected_sha256": page["sha256"]}
++    raw.extend([_batch(_call("retry", "edit_file", args)), _tool("retry", None, ok=False)])
++    raw.extend(_page("old0.py"))
++    projected = _prepare(compressor, raw)
++    assert _actions(compressor)
++    assert projected.messages[first:first + 4] == raw[first:first + 4]
++    assert json.loads(projected.messages[-1]["content"])["data"]["duplicate_of"] == first + 1
++
++
++def test_low_gain_then_retry_as_history_grows(tmp_path: Path) -> None:
++    """在 tmp_path 让固定输入占比过高，确认不归档也不占次数；足够多旧回执出现后再触发。"""
++    compressor = _compressor(tmp_path)
++    raw = _history(compressor, length=1350)
++    raw[0]["content"] += "f" * 85000
++    assert _prepare(compressor, raw).messages == raw
++    assert compressor.archive.total_bytes == 0 and not _actions(compressor)
++    for n in range(12):
++        raw.extend(_page(f"new{n}.py", 1850 if n < 4 else 100))
++    _prepare(compressor, raw)
++    assert _actions(compressor)
++
++
++def test_runtime_archived_receipt_survives_file_change(tmp_path: Path) -> None:
++    """在 tmp_path 离线驱动执行链，覆盖同路径磁盘变化后从模型可见的引用读到当时原件。"""
++    manifest = _manifest(tmp_path)
++    manifest.config.limits.max_model_turns = 32
++    workspace = manifest.task.workspace
++    for n in range(16):
++        (workspace / f"src{n}.py").write_text("x" * 6000 + str(n), encoding="utf-8")
++    originals = {}
++    selected = None
++    evidence = None
++
++    def receive(request: httpx.Request) -> httpx.Response:
++        """从本地模拟请求收集真实回执；见到归档后改动工作区，再返回一次回读请求及模拟最终答复。"""
++        nonlocal selected, evidence
++        body = json.loads(request.content)
++        receipts = [m for m in body["messages"] if m["role"] == "tool"]
++        if selected is not None:
++            evidence = json.loads(receipts[-1]["content"])["data"]["content"]
++            return model_stream_response(200, json=_response("完成回读"))
++        for m in receipts:
++            data = json.loads(m["content"])["data"]
++            if "context_reference" in data:
++                selected = m["tool_call_id"]
++                (workspace / data["path"]).write_text("已变化", encoding="utf-8")
++                args = {"reference": data["context_reference"], "max_bytes": 16000}
++                return model_stream_response(200, json=_response("", _call("restore", "read_context", args)))
++            originals[m["tool_call_id"]] = m["content"]
++        turn = len(receipts)
++        assert turn < 16, "未在普通执行阶段激活归档"
++        call = _call(f"page{turn}", "read_file", {"path": f"src{turn}.py"})
++        return model_stream_response(200, json=_response("", call))
++
++    outcome = asyncio.run(run_task(manifest, tmp_path / "runs", "offline", transport=httpx.MockTransport(receive)))
++    assert outcome.result.execution_status == "completed"
++    assert selected is not None and evidence == originals[selected]
++    history = RunStore.read(tmp_path / "runs", str(manifest.run_id))
++    actions = [e.payload for e in history.events if e.type == "context_action" and e.payload["reason"] == "read_checkpoint"]
++    assert len({a["model_turn"] for a in actions}) == 1
++    assert all(e.payload["purpose"] == "execution" for e in history.events if e.type == "model_request_started")

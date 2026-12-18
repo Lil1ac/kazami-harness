@@ -12,12 +12,13 @@ import {
   getDiff,
   reviewRun,
   getRuntime,
+  getPermissions,
   sendRuntimeInput,
   pauseRuntime,
 } from '../api';
 import { ConfigDraftProvider } from '../config';
-import { makeProject, makeRun, makeJob, jobRuns } from '../test/fixtures';
-import type { ConversationView, RunView, JobView } from '../types';
+import { makeIssue, makeProject, makeRun, makeJob, jobRuns, options } from '../test/fixtures';
+import type { ConversationView, RunView, JobView, OptionsResponse } from '../types';
 import { ConversationPanel } from './ConversationPanel';
 import { ProjectReviewPanel } from './ProjectReviewPanel';
 
@@ -26,6 +27,7 @@ vi.mock(
   /* 只模拟HTTP边界，组件、缓存、输入和幂等状态使用真实实现。 */ () => ({
     getConversation: vi.fn(),
     getRuntime: vi.fn(),
+    getPermissions: vi.fn(),
     sendRuntimeInput: vi.fn(),
     pauseRuntime: vi.fn(),
     createFollowup: vi.fn(),
@@ -71,8 +73,8 @@ function conversation(overrides: Partial<ConversationView> = {}): ConversationVi
   };
 }
 
-/** 在真实查询、配置与路由环境展示；review为true时同时挂载代码审阅以验证联动。 */
-function show(run = makeRun(), review = false) {
+/** 在真实查询、配置与路由环境挂载 run；review 开启审阅联动，modelProviders 可注入此次续轮的可选服务目录。 */
+function show(run = makeRun(), review = false, modelProviders: OptionsResponse['model_providers'] = {}) {
   const cache = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -97,6 +99,7 @@ function show(run = makeRun(), review = false) {
           run={current}
           conversation={view}
           events={[]}
+          modelProviders={modelProviders}
           onInspect={onInspect}
           onConfirmed={onConfirmed}
           decisionOpen={Boolean(current.result.planning.pending)}
@@ -141,6 +144,56 @@ beforeEach(
     vi.mocked(getDiff).mockResolvedValue({ content: '+fixed', truncated: false, size_bytes: 6 });
   },
 );
+
+it('续轮切换其他服务商随普通消息提交，重试沿用已冻结的模型与角色连接', async () => {
+  // 首次响应丢失后确认同一请求，确保已选模型、角色版本与请求编号不变化。
+  const run = makeRun({ config: { ...makeRun().config, role_models: { review: { provider: 'custom-secondary', requested_model: 'fixture-review' } } } });
+  vi.mocked(createFollowup).mockRejectedValueOnce(new Error('网络断开')).mockResolvedValueOnce(makeJob(makeRun({ run_id: 'run-b' })));
+  show(run, false, { ...options.model_providers, 'custom-another': {
+    ...options.model_providers['custom-fixture'], name: '其他服务商', default_model: 'separate-model', models: [], version: 'c'.repeat(64),
+  } });
+  fireEvent.mouseDown(await screen.findByRole('combobox', { name: '下一轮模型' }));
+  fireEvent.click(await screen.findByRole('option', { name: '其他服务商 · separate-model' }));
+  fireEvent.change(screen.getByLabelText('输入消息'), { target: { value: '继续检查' } });
+  fireEvent.click(screen.getByRole('button', { name: '发送消息' }));
+  await waitFor(/* 等待首个请求已调用。 */ () => expect(createFollowup).toHaveBeenCalledTimes(1));
+  const original = vi.mocked(createFollowup).mock.calls[0];
+  expect(original[1]).toMatchObject({ config: { provider: 'custom-another', requested_model: 'separate-model' },
+    model_versions: { 'custom-another': 'c'.repeat(64), 'custom-secondary': 'b'.repeat(64) } });
+  const retry = await screen.findByRole('button', { name: '重试确认' });
+  fireEvent.click(retry);
+  await waitFor(/* 只重投已冻结的请求。 */ () => expect(vi.mocked(createFollowup).mock.calls[1]).toEqual(original));
+});
+
+it('原目录项目的会话交付摘要使用项目测试结果', async () => {
+  // 原目录执行没有独立工作树快照，仍应根据创建时的项目来源显示测试状态。
+  show(makeRun({ source_kind: 'project' }));
+  const delivery = await screen.findByRole('group', { name: '本轮交付' });
+  expect(delivery).toHaveTextContent('完成 · 未测试');
+});
+
+it('工单收尾指明项目回归，修订后下一轮保留受影响版本和条件编号', async () => {
+  // 修订仅更新下一条消息，原始运行的版本、约束和证据仍可回看。
+  const issue = makeIssue();
+  const run = makeRun({ project: makeProject(), issue });
+  run.result.validation_status = 'passed';
+  vi.mocked(createFollowup).mockResolvedValue(makeJob(makeRun({ run_id: 'run-b' })));
+  show(run);
+  expect(await screen.findByRole('group', { name: '本轮交付' })).toHaveTextContent('项目回归通过');
+  fireEvent.click(screen.getByText('修订工单'));
+  expect(await screen.findByLabelText('受影响版本')).toHaveValue('v2.7');
+  expect(screen.getByLabelText('已知约束')).toHaveValue('不修改接口');
+  fireEvent.change(screen.getByLabelText('已知约束'), { target: { value: '  仅改前端  ' } });
+  fireEvent.click(screen.getByText('附到下一条消息'));
+  expect(createFollowup).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByRole('button', { name: '发送消息' }));
+  await waitFor(/* 只发经人工确认的可编辑内容，不夹带运行元数据。 */ () =>
+    expect(createFollowup).toHaveBeenCalledWith('run-a', expect.objectContaining({
+      issue: { verification_mode: 'strict', actual: issue.actual, expected: issue.expected, steps: '', affected_version: 'v2.7',
+        constraints: '仅改前端', criteria: issue.criteria },
+    })));
+  expect(issue.constraints).toBe('不修改接口');
+});
 
 it('批准操作经真实发送Hook绑定当前请求和版本，重复点击不重复提交', async () => {
   const user = userEvent.setup();
@@ -530,7 +583,7 @@ it('尚无子执行时已能打开团队，工作栏统计稳定成员数', asyn
 });
 
 it('运行控制在表单外，排队选择改变按钮文案和真实投递意图', async () => {
-  // 通过真实 Select 与发送 Hook 验证布局重组没有改变消息去向。
+  // 两种去向同时可见，切换只编辑投递意图。
   const user = userEvent.setup();
   const run = makeRun({ active: true, phase: 'model' });
   vi.mocked(sendRuntimeInput).mockResolvedValue({
@@ -549,8 +602,10 @@ it('运行控制在表单外，排队选择改变按钮文案和真实投递意�
   expect(within(form).queryByRole('button', { name: '暂停' })).toBeNull();
   expect(screen.getByRole('button', { name: '暂停' })).toBeVisible();
   expect(screen.queryByText('下一轮设置 · 未选择')).toBeNull();
-  await user.click(screen.getByRole('combobox', { name: '运行中消息生效时机' }));
-  await user.click(await screen.findByText('排到下一轮'));
+  expect(screen.getByRole('radio', { name: '插入当前任务' })).toBeChecked();
+  await user.click(screen.getByRole('radio', { name: '下一轮发送' }));
+  expect(sendRuntimeInput).not.toHaveBeenCalled();
+  expect(input).toHaveAttribute('placeholder', '当前任务结束后要做什么？');
   expect(screen.getByRole('button', { name: '发送消息' })).toHaveTextContent('排队');
   await user.type(input, '完成后再补测试');
   await user.click(screen.getByRole('button', { name: '发送消息' }));
@@ -562,6 +617,51 @@ it('运行控制在表单外，排队选择改变按钮文案和真实投递意�
       ),
   );
   expect(createFollowup).not.toHaveBeenCalled();
+});
+
+it('对话直接展示审批快照，预写文字和回车都不授权，决定仅提交原动作指纹', /* 通过真实发送器核对请求边界。 */ async () => {
+  const run = makeRun();
+  run.result.execution_status = 'waiting_input';
+  run.result.permissions.pending = {
+    id: 'pending-edit', source_run_id: run.run_id, fingerprint: 'a'.repeat(64), name: 'edit_file',
+    arguments: { old_text: 'return left - right', new_text: 'return left + right' },
+    inputs: { target: 'D:/work/math.py' }, workspace: 'D:/work',
+    created_at: Date.now() / 1000, expires_at: Date.now() / 1000 + 600, status: 'pending',
+    execution_run_id: null,
+  };
+  vi.mocked(getPermissions).mockResolvedValue({
+    state: run.result.permissions, policy: run.config.permission_policy,
+    items: [run.result.permissions.pending], total: 1,
+  });
+  vi.mocked(createFollowup).mockResolvedValue(makeJob(makeRun({ run_id: 'run-b' })));
+  const { onConfirmed } = show(run);
+  expect(await screen.findByText('return left - right')).toBeVisible();
+  expect(screen.getByText('return left + right')).toBeVisible();
+  const input = screen.getByLabelText('输入消息');
+  fireEvent.change(input, { target: { value: '批准本次动作' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(createFollowup).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '批准本次' }));
+  await waitFor(/* 实际确认后仍保留与决定恰好同文的草稿。 */ () => expect(onConfirmed).toHaveBeenCalledOnce());
+  expect(input).toHaveValue('批准本次动作');
+  expect(createFollowup).toHaveBeenCalledExactlyOnceWith(run.run_id, {
+    request_id: expect.any(String), prompt: '批准本次动作',
+    action_decision: { action_id: 'pending-edit', fingerprint: 'a'.repeat(64), action: 'approve' },
+  });
+});
+
+it('下一轮输入重试恢复原去向和载荷，界面后来写入的内容不丢失', /* 刷新后缓存覆盖默认选项。 */ async () => {
+  const body = { request_id: 'fixed-message', prompt: '输出结果', delivery: 'next' };
+  sessionStorage.setItem('harness-runtime:run-a', JSON.stringify(body));
+  show(makeRun({ active: true }));
+  const input = await screen.findByLabelText('输入消息');
+  expect(screen.getByRole('radio', { name: '下一轮发送' })).toBeChecked();
+  expect(screen.getByRole('radio', { name: '插入当前任务' })).toBeDisabled();
+  fireEvent.change(input, { target: { value: '新的草稿' } });
+  fireEvent.click(screen.getByRole('button', { name: '重试确认' }));
+  await waitFor(/* 宿主确认后恢复普通输入模式。 */ () => expect(screen.getByRole('button', { name: '发送消息' })).toBeEnabled());
+  expect(sendRuntimeInput).toHaveBeenCalledExactlyOnceWith('run-a', body);
+  expect(input).toHaveValue('新的草稿');
 });
 
 it('安全暂停过程中禁用再次暂停和发送，仍保留用户草稿', async () => {
@@ -582,6 +682,7 @@ it('安全暂停过程中禁用再次暂停和发送，仍保留用户草稿', a
   show(makeRun({ active: true }));
   expect(await screen.findByText('正在安全暂停…')).toBeVisible();
   await user.type(screen.getByLabelText('输入消息'), '保留这份草稿');
+  await user.keyboard('{Enter}'); // 回车与禁用按钮遵循相同的暂停限制。
   expect(screen.getByRole('button', { name: '暂停' })).toBeDisabled();
   expect(screen.getByRole('button', { name: '发送消息' })).toBeDisabled();
   expect(screen.queryByRole('button', { name: '恢复执行' })).toBeNull();

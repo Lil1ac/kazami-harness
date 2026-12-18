@@ -17,6 +17,10 @@ class ProjectPreset(DataModel):
     label: str = Field(min_length=1, max_length=100)  # 面向用户的项目名称。
     path: Path  # 宿主提供的 Git 仓库根目录，加载配置时解析为绝对路径。
     test_argv: list[str] = Field(default_factory=list)  # 用户或宿主登记的测试程序与参数，不经 shell；空列表表示未配置。
+    issue_argv: dict[str, list[str]] = Field(default_factory=dict, max_length=12)  # 工单检查名与完整指令，独立于全项目回归。
+    issue_auto_repair: bool = False  # 显式开启时每次人工验收至多自动接续一次行为错误。
+    issue_repeat_limit: int = Field(default=2, ge=2, le=3)  # 连续相同失败达到阈值时停止返修。
+    search_provider: Literal["text", "python"] | None = None  # 本项目的内置检索实现，None 沿用宿主组合。
     test_timeout_seconds: float = Field(default=30.0, gt=0, allow_inf_nan=False)  # 测试自身上限，单位秒。
     python_executable: str | None = Field(default=None, max_length=4096)  # 显式项目解释器；空值按 PATH 解析，相对路径按实际工作区解释。
     python_paths: list[str] | None = None  # 共享源码目录，相对实际工作区；None 自动根/src，[] 仅根目录。
@@ -28,6 +32,11 @@ class ProjectPreset(DataModel):
             raise ValueError("项目标识、名称和测试程序不能为空白")
         if any("\0" in part for part in self.test_argv):
             raise ValueError("测试命令不能包含空字节")
+        for name, argv in self.issue_argv.items():
+            if not name or len(name) > 64 or name != name.strip() or not name.isprintable():
+                raise ValueError("请使用 1 至 64 个可见字符命名验收命令")
+            if not argv or not argv[0].strip() or any("\0" in part for part in argv):
+                raise ValueError("每项工单检查都需要有效的执行入口")
         for item in self.python_paths or []:
             posix = PurePosixPath(item.replace("\\", "/"))
             windows = PureWindowsPath(item)
@@ -37,9 +46,10 @@ class ProjectPreset(DataModel):
 
 
 class ChangedFile(DataModel):
-    """快照中一个版本控制变更；重命名目标在 path 中，源路径在补丁中。"""
+    """快照中一个版本控制变更；重命名时同时记录新旧路径，确保移出受限范围也能被发现。"""
 
     path: str  # Git 相对仓库根目录的路径，保留 Unicode。
+    previous_path: str | None = None  # 仅重命名记录源路径，删除和添加分别以 path 表示。
     status: Literal["added", "modified", "deleted", "renamed"]  # 相对基线提交的变更类型。
     binary: bool  # Git 检测为二进制时为真，补丁仍包含可应用的 binary patch。
 

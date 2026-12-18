@@ -28,6 +28,23 @@ def raw_path(tmp_path: Path, result: dict, stream: str) -> Path:
     return tmp_path / result[f"{stream}_ref"]
 
 
+def test_slow_pipe_eof_keeps_nonzero_exit(tmp_path: Path, monkeypatch) -> None:
+    """让真实子进程先退出，延迟报告 EOF，验证模型仍能拿到普通导入错误。"""
+    tool = runner(tmp_path)
+    original = tool._capture_stream
+
+    async def delayed(name, stream, capture):
+        """读完指定流并保存到 capture，再模拟事件循环延迟 300 毫秒返回。"""
+        await original(name, stream, capture)
+        await asyncio.sleep(.3)
+
+    monkeypatch.setattr(tool, "_capture_stream", delayed)
+    result = execute(tool, tmp_path, "import harness_missing_dependency")
+    assert result["error_code"] == "command_nonzero_exit"
+    assert result["cleanup_status"] == "not_needed"
+    assert "ModuleNotFoundError" in result["stderr"]
+
+
 def test_nested_grading_directory_preserves_raw_output(tmp_path: Path) -> None:
     """在 tmp_path 下模拟评分器的深层目录，验证两路原件能按回执读取，并保持可移植的相对引用。"""
     evidence = tmp_path.joinpath(*(["evaluation-evidence"] * 12))
@@ -295,6 +312,43 @@ def test_exited_parent_with_inherited_child_pipe_is_unknown(tmp_path: Path) -> N
     result = execute(runner(tmp_path), tmp_path, source)
     assert result["cleanup_status"] == "unknown"
     assert result["error_code"] == "command_descendants_unconfirmed"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows 命令进程树跟踪")
+@pytest.mark.parametrize("final", [[], None], ids=["drained", "unknown"])
+def test_command_rechecks_short_lived_helper_after_exit(tmp_path: Path, monkeypatch, final) -> None:
+    """在 tmp_path 运行真实命令，令作业初查有后代、复查为 final；仅确认为空时允许继续返修。"""
+    from uuid import uuid4
+    from agent_harness.execution.processes import _WindowsCommandJob
+
+    observed = []  # 第一次模拟启动器随附的短命辅助进程，第二次模拟退出或查询失败。
+
+    def sample(job):
+        """模拟对同一 job 句柄的两次观察，复查失败不能当成进程已全部退出。"""
+        observed.append(job)
+        return [12345] if len(observed) == 1 else final
+
+    monkeypatch.setattr(_WindowsCommandJob, "remaining", sample)
+    result = execute(runner(tmp_path), tmp_path, "print('ok')", command_id=str(uuid4()))
+    assert len(observed) == 2 and observed[0] is observed[1]
+    if final is None:
+        assert result["error_code"] == "command_descendants_unconfirmed" and result["cleanup_status"] == "unknown"
+    else:
+        assert result["exit_code"] == 0 and result["error_code"] is None
+        assert result["cleanup_status"] == "not_needed" and "remaining_pids" not in result
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows 命令进程树跟踪")
+def test_command_detects_grandchild_even_if_pipes_closed(tmp_path: Path) -> None:
+    """中间进程退出且孙进程重定向双流，仍应保留其编号供复核；测试进程自行退出。"""
+    from uuid import uuid4
+    child = ("import subprocess,sys; subprocess.Popen([sys.executable,'-c','import time;time.sleep(3)'],"
+             "stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)")
+    source = f"import subprocess,sys; subprocess.run([sys.executable,'-c',{child!r}])"
+    result = execute(runner(tmp_path), tmp_path, source, command_id=str(uuid4()))
+    assert result["error_code"] == "command_descendants_unconfirmed"
+    assert result["cleanup_status"] == "unknown"
+    assert result["remaining_pids"]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows 固定系统 taskkill 故障回退")

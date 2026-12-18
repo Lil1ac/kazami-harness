@@ -157,6 +157,9 @@ def test_duplicate_cross_segment_call_id_is_not_evidence():
     from tests.subagents.test_subagents import report
     events = [RunEvent(run_id=uuid4(), seq=1, elapsed_ms=0, type='tool_result', payload={'call_id': 'same-id', 'name': 'write_file', 'result': {'ok': True, 'data': {'path': path}}}) for path in ['first.py', 'second.py']]
     result = RunResult(run_id=uuid4(), execution_status='completed', final_answer=report(ids=['same-id']))
+    events = [item for receipt in events for item in (
+        RunEvent(run_id=receipt.run_id, seq=1, elapsed_ms=0, type='tool_started',
+                 payload={'call_id': 'same-id', 'name': 'write_file', 'evidence_roles': ['develop']}), receipt)]
     checked = finalize_report(result, events, role='develop')
     assert checked.partial and result.stop_reason == 'subagent_report_evidence_invalid'
     assert len({source.run_id for source in checked.evidence}) == 2

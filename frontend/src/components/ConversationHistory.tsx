@@ -1,3 +1,4 @@
+import { useWorkerNode } from '../hooks/useWorkerNode';
 import { useEffect, useId, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -19,11 +20,13 @@ const categories = [
 export function ConversationHistory({ projectId }: { projectId?: string }) {
   const [params, setParams] = useSearchParams();
   const categoryId = useId(); // 分类标签及筛选列表面板的可访问标识。
-  const [selecting, setSelecting] = useState(false); // 用户主动进入多选后才显示复选框。
+  const viewer = useWorkerNode()?.role === 'viewer';
+  const [selectMode, setSelecting] = useState(false); // 用户主动进入多选后才显示复选框。
   const [selected, setSelected] = useState<Set<string>>(new Set()); // 筛选或页码变化清空，绝不跨页隐式全选。
   const parsed = Number(params.get('page'));
   const page = Number.isInteger(parsed) && parsed > 0 ? parsed : 1; // 非法页码使用第一页。
   const status = params.get('status') || ''; // 最新轮执行状态，和管理生命周期分别筛选。
+  const selecting = selectMode && !viewer; // 切入只读身份时即使已多选也不展示写操作。
   const state = ['archived', 'trashed'].includes(params.get('state') || '')
     ? params.get('state')!
     : 'active';
@@ -128,11 +131,32 @@ export function ConversationHistory({ projectId }: { projectId?: string }) {
       className="conversation-history"
       aria-label={projectId ? '项目会话列表' : '全部会话列表'}
     >
-      <div className="section-heading">
-        <h2>
-          会话 <small>{query.data?.total ?? '—'}</small>
-        </h2>
-        <Button
+      <div className="history-view-header">
+        <div
+          className="conversation-category-tabs"
+          role="tablist"
+          aria-label="会话分类"
+          onKeyDown={categoryKeys}
+        >
+          {categories.map(
+            /* 分类直接切换服务端查询，保留搜索与当前项目范围。 */ (item) => (
+              <button
+                key={item.value}
+                type="button"
+                role="tab"
+                id={categoryId + '-' + item.value}
+                aria-controls={categoryId + '-panel'}
+                tabIndex={state === item.value ? 0 : -1}
+                aria-selected={state === item.value}
+                onClick={/* 切换分类重置分页。 */ () => chooseCategory(item.value)}
+              >
+                {item.label}
+              </button>
+            ),
+          )}
+        </div>
+        {query.data && <span className="history-result-count">{query.data.total} 个会话</span>}
+        {!viewer && <Button
           type="text"
           size="small"
           icon={<CheckSquareOutlined />}
@@ -146,30 +170,7 @@ export function ConversationHistory({ projectId }: { projectId?: string }) {
           }
         >
           {selecting ? '完成多选' : '多选'}
-        </Button>
-      </div>
-      <div
-        className="conversation-category-tabs"
-        role="tablist"
-        aria-label="会话分类"
-        onKeyDown={categoryKeys}
-      >
-        {categories.map(
-          /* 分类直接切换服务端查询，保留搜索与当前项目范围。 */ (item) => (
-            <button
-              key={item.value}
-              type="button"
-              role="tab"
-              id={categoryId + '-' + item.value}
-              aria-controls={categoryId + '-panel'}
-              tabIndex={state === item.value ? 0 : -1}
-              aria-selected={state === item.value}
-              onClick={/* 切换分类重置分页。 */ () => chooseCategory(item.value)}
-            >
-              {item.label}
-            </button>
-          ),
-        )}
+        </Button>}
       </div>
       <div className="conversation-history-controls">
         <Input.Search

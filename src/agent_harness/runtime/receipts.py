@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 from agent_harness.providers.base import ToolCall
 from agent_harness.schemas import ArtifactRef
+from agent_harness.tools.files import fit_read_page
 
 if TYPE_CHECKING:
     from agent_harness.runtime.runner import RunContext
@@ -21,12 +22,16 @@ def skipped(code: str, message: str | None = None) -> dict:
     return {"ok": False, "data": None, "error": {"code": code, "message": message or defaults.get(code, "该工具未能完成，运行已停止。")}, "truncated": False}
 
 
-def record_tool(context: "RunContext", call: ToolCall, result: dict, messages: list[dict]) -> None:
-    """校验并编码结果后再提交事件，每个调用只留下一个已配对的结果。"""
+def record_tool(context: "RunContext", call: ToolCall, result: dict, messages: list[dict]) -> dict:
+    """在 context 中为 call 提交结果 result、追加配对消息到 messages，返回已附证据并按预算分页的回执。"""
     accepted_command = call.name == "run_command" and (result.get("data") or {}).get("accepted")
     if result.get("ok") and not accepted_command and call.name not in {"task_create", "task_get", "task_list", "task_update", "memory_propose"}:
         # 回执明确返回可复制的证据引用，模型不必猜测供应商工具编号或当前运行编号。
         result = {**result, "evidence_ref": {"run_id": str(context.manifest.run_id), "tool_call_id": call.call_id}}
+        policy = context.manifest.config.context
+        if call.name == "read_file" and policy.compression in {"hybrid", "scoped"} and policy.budget_projection:
+            # 先附证据再裁页，保证持久记录、续聊重建与模型看见的文件区间一致。
+            result = fit_read_page(result, policy.inline_tool_bytes)
     # 命令原始输出引用相对其所属运行，跨轮回读时不能误用新运行目录。
     if context.manifest.config.context.compression != "off" and call.name == "run_command":
         result = {**result, "context_source_run_id": str(context.manifest.run_id)}
@@ -39,9 +44,12 @@ def record_tool(context: "RunContext", call: ToolCall, result: dict, messages: l
     # 在事件提交前完成所有可能失败的本地转换，避免校验失败后为同一调用写第二条结果。
     content = json.dumps(result, ensure_ascii=False, allow_nan=False)
     context.emit("tool_result", {"call_id": call.call_id, "name": call.name, "result": result})
+    if context.manifest.task.guidance:
+        context.observations.observe(call.name, result.get("ok"), data.get("path") if isinstance(data, dict) else None)
     if rank[status] > rank[context.result.cleanup_status]:
         context.result.cleanup_status = status
     for reference in references:
         if reference.location == "run" and reference not in context.result.artifacts:
             context.result.artifacts.append(reference)
     messages.append({"role": "tool", "tool_call_id": call.call_id, "content": content})
+    return result

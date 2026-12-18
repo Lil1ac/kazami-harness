@@ -1,0 +1,11 @@
+{
+  "sha": "d12d2d19ca846d00d2fa0deb05f656107006771e91addb7ccf4e0e6f1b5a68e1",
+  "total": 36,
+  "intake_max": 12,
+  "image": "sha256:d497f3e5689c500c07dd6c13dee73cd21ed4da604e09ecd99059843c09ab8cd6",
+  "model": "ecnu-plus",
+  "old": "3fd085535fceb0ab363d586c73f70db2308c30bab1b3223316a9d9b09c52a43a",
+  "current": "0e2cb5814825e0b71aba79c21a8fe5a50011c9fafe981da2720df98e5ddb735b",
+  "drivers": "c2425172ec694e43e3e590b896bad0d1e1a64386ee65df182e9f68c70cbf4cd7",
+  "catalog": "b1df713b033ba5e421cd87fcca7652faea443fcb1d33fcb567fcee4940c3de12"
+}

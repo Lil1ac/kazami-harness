@@ -1,23 +1,25 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, Skeleton } from 'antd';
-import { ReloadOutlined, PlusOutlined } from '@ant-design/icons';
+import { ArrowRightOutlined, AuditOutlined, MessageOutlined, ReloadOutlined, PlusOutlined } from '@ant-design/icons';
 import { Link, useSearchParams } from 'react-router';
 import { errorMessage, getOptions, getConversations } from '../api';
 import { TaskForm } from '../components/TaskForm';
 import { ConversationList } from '../components/ConversationList';
 import { ConversationHistory } from '../components/ConversationHistory';
+import './ConversationWorkspace.css';
 
 /** 新建与历史分别展示；最近入口按会话而非每轮运行组织。 */
 export function RunsPage() {
   const [params] = useSearchParams();
   const cache = useQueryClient(); // 刷新当前可见会话查询，覆盖全局与项目列表。
-  const history = params.get('view') === 'history'; // 原历史URL继续可访问，但内容按会话聚合。
   const projectId = params.get('project') || undefined; // 项目页新建入口固定来源，覆盖上次浏览器选择。
   const options = useQuery({
     queryKey: ['options'],
     queryFn: /* 读取不会打开窗口或执行任务。 */ ({ signal }) => getOptions(signal),
     staleTime: 15000,
   });
+  const viewer = options.data?.node?.role === 'viewer';
+  const history = viewer || params.get('view') === 'history'; // 观察者从任何入口都只能查看历史。
   const recent = useQuery({
     queryKey: ['conversations', { limit: 5 }],
     queryFn: /* 会话完整聚合后取最近五条。 */ ({ signal }) =>
@@ -35,8 +37,9 @@ export function RunsPage() {
       {history ? (
         <>
           <header className="project-workspace-header">
-            <h1>全部会话</h1>
+            <h1><MessageOutlined className="page-emblem" aria-hidden />全部会话</h1>
             <div className="workspace-actions">
+              <Link to="/issues" className="history-issues"><AuditOutlined aria-hidden />查看工单</Link>
               <Button
                 type="text"
                 aria-label="刷新工作台"
@@ -44,9 +47,9 @@ export function RunsPage() {
                 icon={<ReloadOutlined />}
                 onClick={refresh}
               />
-              <Link to="/runs?new=1" className="new-conversation-link" aria-label="新建对话">
+              {!viewer && <Link to="/runs?new=1" className="new-conversation-link" aria-label="新建对话">
                 <PlusOutlined /> 新建对话
-              </Link>
+              </Link>}
             </div>
           </header>
           <ConversationHistory />
@@ -85,7 +88,7 @@ export function RunsPage() {
                   icon={<ReloadOutlined />}
                   onClick={refresh}
                 />
-                <Link to="/runs?view=history">查看全部</Link>
+                <Link to="/runs?view=history">查看全部 <ArrowRightOutlined aria-hidden="true" /></Link>
               </div>
             </div>
             <ConversationList

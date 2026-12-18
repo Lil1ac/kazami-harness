@@ -40,10 +40,14 @@ def file_identity(path: Path, max_bytes: int, *, include_text: bool = False) -> 
 class PermissionController:
     """绑定一个真实 Run 的授权视图；不向模型提供批准或修改权限的工具。"""
 
-    def __init__(self, context, planning=None):
-        """绑定运行 context 与可选 planning；构造只计算快照，目录异常拒绝运行。"""
+    def __init__(self, context, planning=None, *, plan=None):
+        """绑定 context、实时规划和可选编译图 plan；独立宿主缺省按清单解析，相同图的权限不可被插件扩展。"""
         self.context = context  # 提供清单、预算、真实记录根与事件提交入口。
         self.manifest = context.manifest  # 本段执行的不可变任务和宿主配置。
+        from agent_harness.composition import resolve
+        graph = plan if plan is not None else resolve(self.manifest.config)
+        self.tools = graph.contributions("tools")  # 可信宿主已装配的工具类型与权限语义。
+        self.composition_digest = graph.snapshot()["fingerprint"]  # 绑定实际执行实现；审批接续重新核验。
         self.planning = planning  # 根执行的实时规划控制器，子执行为空。
         self.policy = self.manifest.config.permission_policy  # 宿主上限，不从网页批准载荷读取。
         self.store = PermissionStore(context.runs_root)  # 与作业共用事务事实源。
@@ -65,7 +69,8 @@ class PermissionController:
     def snapshot(self) -> PermissionState:
         """返回实时权限的独立快照；保留本轮待审批对象，计算规划阶段变化后的有效判定。"""
         self.state.policy_fingerprint = self.fingerprint()
-        self.state.effective = {name: self.decision(name) for name in ("read_file", "write_file", "edit_file", "run_command", "verification")}
+        self.state.effective = {name: self.decision(name) for name, item in self.tools.items() if item.label is not None}
+        self.state.effective["verification"] = self.decision("verification")
         if self.external is not None:
             self.state.effective.update({name: self.decision(name) for name in self.external.entries})
         return self.state.model_copy(deep=True)
@@ -75,11 +80,12 @@ class PermissionController:
         state = self.planning.state if self.planning is not None else self.manifest.planning
         plan = state.plans[-1] if state.plans else None
         info = self.workspace.stat()
-        return payload_digest({"policy": self.policy.model_dump(), "mode": self.manifest.config.permission_mode,
+        return payload_digest({"composition": self.composition_digest, "policy": self.policy.model_dump(), "mode": self.manifest.config.permission_mode,
             "tools": self.manifest.config.tools, "workspace": str(self.workspace), "identity": [info.st_dev, info.st_ino],
             "phase": state.phase, "plan": None if plan is None else [plan.version, plan.status],
             "python": self.manifest.task.python_execution.model_dump(mode="json") if self.manifest.task.python_execution else None,
             "verifier": self.manifest.task.verifier.model_dump(mode="json") if self.manifest.task.verifier else None,
+            "issue_build": self.manifest.task.issue_build.model_dump(mode="json") if self.manifest.task.issue_build else None,
             "hooks": self.manifest.config.hooks.model_dump(mode="json"),
             "mcp_tools": [item.model_dump() for item in self.manifest.config.mcp_tools]})
 
@@ -96,16 +102,28 @@ class PermissionController:
             if self.manifest.delegation is not None and self.manifest.delegation.role != "develop" and (self.policy.external != "allow" or self.manifest.config.permission_mode == "strict"):
                 return "deny"  # 只读子执行没有动作接续检查点；仅宿主已放行的研究工具可继承，不能制造孤立审批。
             return "deny" if self.policy.external == "deny" else "ask" if self.manifest.config.permission_mode == "strict" else self.policy.external
-        if name in {"read_file", "search_files", "write_file", "edit_file", "run_command"} and name not in self.manifest.config.tools:
-            return "deny"
-        if name == "verification" and self.manifest.task.verifier is None:
-            return "deny"
-        if self.manifest.delegation is not None and self.manifest.delegation.role != "develop":
-            from agent_harness.subagents.profiles import READONLY_TOOLS
-            if name not in READONLY_TOOLS:
-                return "deny"
         planning = (self.planning.state if self.planning is not None else self.manifest.planning).phase == "planning"
-        return evaluate(self.policy, self.manifest.config.permission_mode, name, planning=planning)
+        mode = self.manifest.config.permission_mode
+        if name == "verification":
+            if not (self.manifest.task.verifier or self.manifest.task.issue_build) or self.manifest.delegation is not None:
+                return "deny"
+            decision = evaluate(self.policy, mode, "verification", planning=planning)
+            flow = self.manifest.task.issue_workflow
+            if flow and (flow.source == "discovered" or self.manifest.task.issue_build):
+                # 自动发现的命令未经过项目登记，取本机命令与验收许可中更严格的判定。
+                if self.policy.read != "allow" or "." not in self.policy.read_roots:
+                    return "deny"
+                command = evaluate(self.policy, mode, "command", planning=planning)
+                return max((decision, command), key=("allow", "ask", "deny").index)
+            return decision
+        spec = self.tools.get(name)
+        if spec is None or spec.label is not None and name not in self.manifest.config.tools:
+            return "deny"
+        delegation = self.manifest.delegation
+        if delegation is not None and delegation.role != "develop" and delegation.role not in spec.access.roles:
+            return "deny"
+        return evaluate(self.policy, mode, spec.access.operation, planning=planning,
+                        planning_allowed=spec.access.planning, research_allowed=spec.access.research)
 
     def inputs(self, name: str, arguments: dict) -> dict:
         """固定 name/arguments 的目标身份并返回核验字段；文件版本或路径不合法时拒绝且无副作用。"""
@@ -113,19 +131,26 @@ class PermissionController:
             if self.external is None:
                 raise TaskError("permission_denied", "本轮未开放外部工具。")
             return self.external.inputs(name)
+        spec = self.tools.get(name)
+        operation = spec.access.operation if spec else None
         boundary = Workspace(self.workspace, self.context.runs_root)
         result = {}
         token = FILE_SCOPE.set(None)  # 这里独立核验写权限，不误用当前只读上下文的目录范围。
         try:
-            if name in {"write_file", "edit_file"}:
+            if operation == "write":
                 target = boundary.resolve(arguments["path"])
                 if any(part.lower() in {".git", ".agents", ".codex"} for part in target.relative_to(self.workspace).parts):
                     raise TaskError("permission_protected_path", "不能通过文件工具修改版本库元数据或代理配置目录。")
                 if not path_allowed(target, self.write_roots):
                     raise TaskError("permission_path_denied", "目标文件不属于当前可写范围。")
+                issue = self.manifest.task.issue
+                if issue:
+                    from agent_harness.issues.contract import allows
+                    if not allows(issue.delivery, target.relative_to(self.workspace).as_posix()):
+                        raise TaskError("issue_out_of_scope", "文件不在工单交付范围，临时测试请用 run_command 的 probe 参数。")
                 result = {"target": str(target), "file": file_identity(target, self.manifest.config.limits.max_file_write_bytes, include_text=name == "write_file")}
-            elif name in {"run_command", "verification"}:
-                if name == "run_command":
+            elif operation == "command" or name == "verification":
+                if operation == "command":
                     cwd = boundary.resolve(arguments.get("cwd", "."), must_exist=True)
                     if not path_allowed(cwd, self.read_roots, directory=True):
                         raise TaskError("permission_path_denied", "命令目录不属于当前授权范围。")
@@ -142,6 +167,15 @@ class PermissionController:
                     found = shutil.which(argv[0]) if not any(c in argv[0] for c in "/\\") else str(cwd / argv[0])
                     executable = Path(found).resolve() if found else executable
                 result = {"cwd": str(cwd), "identity": [info.st_dev, info.st_ino], "executable": str(executable), "scripts": {}}
+                if arguments.get("probe") is not None:
+                    # 自测要复制完整源码。局部授权不能借副本扩大读取范围，审批也须绑定当时的源码。
+                    if not self.manifest.task.issue or self.policy.read != "allow" or "." not in self.policy.read_roots:
+                        raise TaskError("permission_denied", "临时自测仅适用于允许完整读取的隔离工单。")
+                    from agent_harness.projects.integration_files import workspace_fingerprint
+                    digest = workspace_fingerprint(self.workspace)
+                    if not digest:
+                        raise TaskError("probe_unavailable", "当前自测源码无法完整核对。")
+                    result["probe_digest"] = digest
                 if executable.is_absolute() and executable.is_file():
                     binary = executable.stat()
                     result["executable_identity"] = [binary.st_dev, binary.st_ino, binary.st_size, binary.st_mtime_ns]
@@ -163,7 +197,7 @@ class PermissionController:
         decision = self.decision(name)
         if decision == "deny":
             raise TaskError("permission_denied", "宿主、会话或规划权限禁止此操作。")
-        inputs = self.inputs(name, arguments) if name.startswith("mcp_") or name in {"write_file", "edit_file", "run_command", "verification"} else {}
+        inputs = self.inputs(name, arguments) if name.startswith("mcp_") or name == "verification" or self.tools[name].access.operation in {"write", "command"} else {}
         policy = self.fingerprint()
         self.context.result.permissions = self.snapshot()
         if self.manifest.automation is not None:

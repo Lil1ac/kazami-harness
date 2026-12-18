@@ -4,7 +4,6 @@ from collections import Counter
 from pydantic import Field, ValidationError, model_validator
 
 from agent_harness.schemas import DataModel, RunEvent, RunResult, SubagentEvidence, SubagentFinding, SubagentReport
-from agent_harness.subagents.profiles import READONLY_TOOLS, DEVELOP_TOOLS
 
 
 class ReportDraft(DataModel):
@@ -34,12 +33,17 @@ def collect_evidence(events: list[RunEvent], *, role: str = "explore") -> list[S
 
     路径、指纹和截断事实由宿主回执提取，不采信模型填写；命令成功不代替项目独立验收。
     """
-    allowed = DEVELOP_TOOLS if role == "develop" else READONLY_TOOLS
-    # 外部研究证据只采信宿主本轮快照，不能把模型自报的 mcp_ 名称当成授权。
-    allowed = allowed.union(item["name"] for event in events if event.type == "mcp_prepared" for item in event.payload.get("tools", []) if item.get("research"))
+    # 只使用这一次调用的宿主启动记录，跨执行段重名调用或插件变化不会扩大证据范围。
+    allowed = {(event.run_id, event.payload["call_id"], event.payload["name"]) for event in events
+               if event.type == "tool_started" and role in event.payload.get("evidence_roles", ())}
+    external = {(event.run_id, item["name"]) for event in events if event.type == "mcp_prepared"
+                for item in event.payload.get("tools", []) if item.get("research")}
     evidence = []
     for event in events:
-        if event.type != "tool_result" or event.payload.get("name") not in allowed:
+        if event.type != "tool_result":
+            continue
+        if ((event.run_id, event.payload.get("call_id"), event.payload.get("name")) not in allowed
+                and (event.run_id, event.payload.get("name")) not in external):
             continue
         result = event.payload.get("result", {})
         if not result.get("ok"):

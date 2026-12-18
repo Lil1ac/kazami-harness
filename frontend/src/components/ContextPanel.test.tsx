@@ -1,7 +1,8 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import type { ContextView } from '../types';
 import { ContextPanel } from './ContextPanel';
+import { makeEvent } from '../test/fixtures';
 
 /** 构造已加载的完整上下文证据；覆盖项仅替换明确字段，不发起模型请求。 */
 function makeContext(overrides: Partial<ContextView> = {}): ContextView {
@@ -22,11 +23,38 @@ function makeContext(overrides: Partial<ContextView> = {}): ContextView {
       allowed: true,
     },
     serialization: 'json_utf8_v1',
+    scopes: [], reads: [],
     ...overrides,
   };
 }
 
 describe('持久化上下文证据', /* 不从可截断的事件窗口推测加载和预算状态。 */ () => {
+  it('单列最后一条接纳请求的来源，拒绝检查与未知分类不冒充真实输入', /* 字节分摊不能混用拟请求或前轮数据。 */ () => {
+    const source_bytes = { system: 200, user: 300, assistant: 400, read_file: 1024, search_files: 0, run_command: 0,
+      read_context: 0, other_tools: 0, definitions: 100, framing: 24 };
+    const request = { ...makeEvent(1), type: 'model_request_started', payload: { model_turn: 1, source_bytes } };
+    const rejected = { ...makeEvent(2), type: 'context_checked', payload: { model_turn: 2, allowed: false } };
+    const { rerender } = render(<ContextPanel context={makeContext()} stopReason={null} events={[request, rejected]} />);
+    fireEvent.click(screen.getByText('第 1 轮请求的输入来源 · 2 KiB'));
+    expect(screen.getByText('文件读取')).toBeVisible();
+    expect(screen.getByText('1,024 字节')).toBeVisible();
+    expect(screen.getByText('JSON 外层结构')).toBeInTheDocument();
+    const invalid = { ...request, seq: 3, payload: { model_turn: 2, source_bytes: { ...source_bytes, private_text: '非公开信息' } } };
+    rerender(<ContextPanel context={makeContext()} stopReason={null} events={[request, invalid]} />);
+    expect(screen.queryByText(/请求的输入来源|非公开信息/)).not.toBeInTheDocument();
+  });
+
+  it('缓存只展示完整回执，命中为零时仍可区分未知', () => {
+    // 先核对命中与未命中相加，再切换为缺失回执，防止沿用上一次的统计。
+    const complete = makeContext({ prompt_cache_hit_tokens: 0, prompt_cache_miss_tokens: 1200 });
+    const { rerender } = render(<ContextPanel context={complete} stopReason={null} />);
+    expect(screen.getByLabelText('本轮输入缓存')).toHaveTextContent(
+      '本轮输入 1,200 token · 缓存命中 0 · 未命中 1,200',
+    );
+    rerender(<ContextPanel context={makeContext({ prompt_cache_hit_tokens: null })} stopReason={null} />);
+    expect(screen.queryByLabelText('本轮输入缓存')).not.toBeInTheDocument();
+  });
+
   it('已加载指令完整按纯文本展示，并展示最新预算而非 token 数', () => {
     // 指令即使包含 HTML 也只能展示文本，不得执行。
     const { container } = render(
@@ -36,7 +64,8 @@ describe('持久化上下文证据', /* 不从可截断的事件窗口推测加�
     expect(screen.getByLabelText('项目指令内容')).toHaveTextContent('<script>alert(1)</script>');
     expect(container.querySelector('script')).toBeNull();
     expect(screen.getByText(/占用 50%/)).toBeInTheDocument();
-    expect(screen.getByText(/不等于模型 token 数/)).toBeInTheDocument();
+    expect(screen.getByText('UTF-8 JSON 字节数')).toBeInTheDocument();
+    expect(screen.queryByLabelText('本轮输入缓存')).not.toBeInTheDocument();
     expect(screen.getByText(/实际 1,024 字节，上限 2,048 字节/)).toBeInTheDocument();
   });
   it('超限显示实际超过 100% 的占比和本轮未请求的原因', () => {

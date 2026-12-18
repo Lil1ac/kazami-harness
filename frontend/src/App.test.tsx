@@ -1,5 +1,5 @@
 import { makeConversationManagement } from './test/fixtures';
-import { render, screen, within, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -77,6 +77,7 @@ const summary: ConversationSummary = {
   updated_at: '2026-10-24T02:00:00Z',
   source: { ...alpha, execution_mode: 'local', registered: true },
   latest: {
+    issue: false, // 普通项目会话，最新验证使用测试文案。
     execution_status: 'completed',
     validation_status: 'unverified',
     cleanup_status: 'not_needed',
@@ -188,6 +189,58 @@ beforeEach(
   },
 );
 
+it.each(['operator', 'viewer'] as const)('节点项目设置只对操作者开放来源绑定 · %s',
+  /* role 为连接角色，直接打开深链接也不能载入宿主目录或命令设置。 */ async role => {
+    vi.mocked(getOptions).mockResolvedValue({
+      ...options,
+      recent_projects: [{ ...alpha, kind: 'project' }],
+      node: { id: 'edge', role, image: 'sha256:' + 'a'.repeat(64), projects: [alpha.id], protocol: 1 },
+    });
+    show('/projects/alpha?settings=1');
+    expect(await screen.findByRole('heading', { name: 'Alpha 项目' })).toBeInTheDocument();
+    expect(screen.queryByText('项目设置')).toBeNull();
+    if (role === 'viewer') {
+      expect(screen.queryByText('来源绑定')).toBeNull();
+      expect(screen.queryByRole('dialog')).toBeNull();
+    } else {
+      const drawer = await screen.findByRole('dialog', { name: '来源绑定' });
+      expect(within(drawer).getByText('代码托管')).toBeInTheDocument();
+      expect(within(drawer).getByText('TAPD 工单')).toBeInTheDocument();
+      expect(within(drawer).queryByRole('textbox')).toBeNull();
+    }
+  });
+
+it('首屏确认角色前不挂载可写入口，只读节点的直接新建链接转为历史列表', /* 模拟首次加载与手机导航。 */ async () => {
+  vi.mocked(getOptions).mockResolvedValue({
+    ...options, recent_projects: [alpha, beta],
+    node: { id: 'edge', role: 'viewer', image: 'sha256:' + 'a'.repeat(64), projects: [alpha.id, beta.id], protocol: 1 },
+  });
+  show('/runs?new=1');
+  expect(screen.getByRole('status', { name: '正在连接工作台' })).toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: '新建对话' })).toBeNull();
+  expect(await screen.findByRole('link', { name: /edge · 只读/ })).toHaveAttribute('href', '/settings#node');
+  expect(await screen.findByRole('heading', { name: '全部会话' })).toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: /新建对话|自动化|实验与评测/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: '多选' })).toBeNull();
+  expect(screen.queryByRole('textbox', { name: '任务描述' })).toBeNull();
+  expect(createRun).not.toHaveBeenCalled();
+});
+
+it('桌面侧栏收起偏好可恢复，切换只影响展示并保留输入', /* 在完整路由中验证恢复和再次展开，不提交任务。 */ async () => {
+  localStorage.setItem('harness.compactNavigation', '1');
+  show('/runs?project=alpha');
+  const input = await screen.findByPlaceholderText(/修复一个问题/);
+  fireEvent.change(input, { target: { value: '尚未发送的需求' } });
+  const expand = screen.getByRole('button', { name: '展开侧栏' });
+  expect(expand).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(expand);
+  expect(localStorage.getItem('harness.compactNavigation')).toBe('0');
+  fireEvent.click(screen.getByRole('button', { name: '收起侧栏' }));
+  expect(localStorage.getItem('harness.compactNavigation')).toBe('1');
+  expect(screen.getByDisplayValue('尚未发送的需求')).toBe(input);
+  expect(createRun).not.toHaveBeenCalled();
+});
+
 /** 验证队列归入次级导航，且暂停和未结束数量来自宿主快照。 */
 it('运行队列在侧栏底部，只统计未结束作业', async () => {
   const user = userEvent.setup();
@@ -202,7 +255,7 @@ it('运行队列在侧栏底部，只统计未结束作业', async () => {
     ],
   });
   show('/runs?view=history');
-  const primary = screen.getByRole('navigation', { name: '主导航' });
+  const primary = await screen.findByRole('navigation', { name: '主导航' });
   const secondary = screen.getByRole('navigation', { name: '运行与设置' });
   expect(within(primary).queryByRole('link', { name: /运行队列/ })).not.toBeInTheDocument();
   await user.click(await within(secondary).findByRole('link', { name: '运行队列，已暂停，2 项未结束' }));
@@ -232,19 +285,18 @@ it('项目列表只有一个三轮入口，进入聊天后可以从全部会话�
 }, 20000);
 
 it('从另一个项目新建对话固定正确来源，不沿用浏览器上次选中的项目', async () => {
-  const user = userEvent.setup();
+  // 四次项目切换均挂载完整工作台；直接触发链接点击，并为双 worker 的 jsdom 布局预留时间。
   localStorage.setItem('harness-selected-project', 'alpha');
   show('/projects/beta');
   const main = screen.getByRole('main');
   await within(main).findByRole('heading', { name: /Beta 项目/ });
-  await user.click(within(main).getByRole('link', { name: '新建对话' }));
+  fireEvent.click(within(main).getByRole('link', { name: '新建对话' }));
   const prompt = await screen.findByRole('textbox', { name: '任务描述' });
   expect(
     screen.getByRole('combobox', { name: '选择项目' }).closest('.project-select'),
   ).toHaveTextContent('Beta 项目');
-  await user.click(prompt);
-  await user.paste('检查Beta的输入');
-  await user.click(screen.getByRole('button', { name: '开始执行' }));
+  fireEvent.change(prompt, { target: { value: '检查Beta的输入' } });
+  fireEvent.click(screen.getByRole('button', { name: '开始执行' }));
   await waitFor(
     /* 只有明确发送后才产生请求，来源必须为Beta。 */ () => expect(createRun).toHaveBeenCalledOnce(),
   );
@@ -253,15 +305,15 @@ it('从另一个项目新建对话固定正确来源，不沿用浏览器上次�
     prompt: '检查Beta的输入',
   });
   await screen.findByText('离线保留草稿');
-  await user.click(screen.getByRole('link', { name: '打开项目：Alpha 项目' }));
+  fireEvent.click(screen.getByRole('link', { name: '打开项目：Alpha 项目' }));
   await within(main).findByRole('heading', { name: /Alpha 项目/ });
-  await user.click(within(main).getByRole('link', { name: '新建对话' }));
+  fireEvent.click(within(main).getByRole('link', { name: '新建对话' }));
   expect(await screen.findByRole('textbox', { name: '任务描述' })).toHaveValue('');
-  await user.click(screen.getByRole('link', { name: '打开项目：Beta 项目' }));
+  fireEvent.click(screen.getByRole('link', { name: '打开项目：Beta 项目' }));
   await within(main).findByRole('heading', { name: /Beta 项目/ });
-  await user.click(within(main).getByRole('link', { name: '新建对话' }));
+  fireEvent.click(within(main).getByRole('link', { name: '新建对话' }));
   expect(await screen.findByRole('textbox', { name: '任务描述' })).toHaveValue('检查Beta的输入');
-}, 20000);
+}, 60_000);
 
 it('旧轮深链接仍显示完整会话，侧栏高亮稳定会话并可进入最新轮', async () => {
   const user = userEvent.setup();

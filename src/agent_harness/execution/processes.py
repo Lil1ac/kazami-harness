@@ -36,7 +36,11 @@ def _child_environment(extra_env: dict[str, str] | None = None) -> dict[str, str
     """
     allowed = {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ"}
     result = {key: value for key, value in os.environ.items() if key.upper() in allowed}
-    result.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+    # 子进程导入项目模块时不要生成字节码，避免未忽略缓存的仓库出现无关文件和源码指纹漂移。
+    result.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
+    if os.name == "nt":
+        # npm 等工具启动自己的子进程时依赖 ComSpec。只使用系统 API 的结果，不继承可被替换的环境值。
+        result["COMSPEC"] = str(windows_system_directory() / "cmd.exe")
     if extra_env is not None:
         if any(key not in {"HARNESS_WORKSPACE", "HARNESS_RUN_ID"} or not isinstance(value, str) or "\x00" in value for key, value in extra_env.items()):
             raise ValueError("宿主只可设置固定的验收环境变量")
@@ -44,15 +48,124 @@ def _child_environment(extra_env: dict[str, str] | None = None) -> dict[str, str
     return result
 
 
-def _windows_taskkill() -> str:
-    """从 Windows 系统 API 获取固定系统程序，避免按 PATH 查找可被替换的 taskkill。"""
+def windows_system_directory() -> Path:
+    """从 Windows 系统 API 取得系统程序所在目录；无法确定时抛出 OSError，不回退到项目或环境路径。"""
     import ctypes
 
     buffer = ctypes.create_unicode_buffer(32768)
     length = ctypes.windll.kernel32.GetSystemDirectoryW(buffer, len(buffer))
     if not 0 < length < len(buffer):
         raise OSError("system_directory_unavailable")
-    return str(Path(buffer.value) / "taskkill.exe")
+    return Path(buffer.value)
+
+
+def _windows_taskkill() -> str:
+    """返回固定系统程序的绝对路径，避免按 PATH 查找可被替换的 taskkill。"""
+    return str(windows_system_directory() / "taskkill.exe")
+
+
+class _WindowsCommandJob:
+    """观察单次 Windows 命令的后代，包括已脱离管道的孙进程；不设置关闭即终止策略。"""
+
+    def __init__(self, process: asyncio.subprocess.Process) -> None:
+        """将新建 process 的原生句柄加入独立作业；宿主限制嵌套时保留管道和进程快照检查。"""
+        import ctypes as ct
+        from ctypes import wintypes as win
+
+        self.handle = None  # 成功绑定后持有到本次观察结束，绝不按 PID 重新打开进程。
+        self.kernel = ct.WinDLL("kernel32", use_last_error=True)  # 当前宿主位宽的系统调用。
+        # asyncio 在 Windows 上将原始 Popen 暴露给传输层；进程过早退出时可能取不到。
+        transport = getattr(process, "_transport", None)
+        native = getattr(transport.get_extra_info("subprocess"), "_handle", None) if transport else None
+        if native is None:
+            return
+        self.kernel.CreateJobObjectW.restype = win.HANDLE
+        job = win.HANDLE(self.kernel.CreateJobObjectW(None, None))
+        if job and self.kernel.AssignProcessToJobObject(job, win.HANDLE(int(native))):
+            self.handle = job
+        elif job:
+            self.kernel.CloseHandle(job)
+
+    def remaining(self) -> list[int] | None:
+        """父进程退出后查询仍在作业内的 PID；查询失败返回 None，不能视为全部结束。"""
+        import ctypes as ct
+
+        if not self.handle:
+            return []
+        # JobObjectBasicProcessIdList 前两项是 DWORD 计数，随后是指针宽度的进程编号。
+        data = ct.create_string_buffer(8 + 4096 * ct.sizeof(ct.c_size_t))
+        if not self.kernel.QueryInformationJobObject(self.handle, 3, data, len(data), None):
+            return None
+        assigned, count = (ct.c_uint32 * 2).from_buffer(data)
+        if assigned != count or count > 4096:
+            return None
+        return list((ct.c_size_t * count).from_buffer(data, 8))
+
+    async def settled_pids(self, deadline: float) -> list[int] | None:
+        """在命令及双流正常收尾后复核作业；deadline 是事件循环时钟的最晚观察时刻（秒）。
+
+        Windows 隐藏控制台的辅助进程可能晚于解释器退出。只在同一个作业句柄中短暂复查，
+        不根据进程名或旧 PID 推断退出。超时返回仍存在的编号，任何查询失败均返回 None。
+        """
+        loop = asyncio.get_running_loop()
+        until = min(deadline, loop.time() + 0.25)
+        remaining = self.remaining()
+        while remaining and (left := until - loop.time()) > 0:
+            await asyncio.sleep(min(0.02, left))
+            remaining = self.remaining()
+        return remaining
+
+    def close(self) -> None:
+        """释放本次观察句柄，不改变任何进程的运行状态，返回 None。"""
+        if self.handle:
+            self.kernel.CloseHandle(self.handle)
+            self.handle = None
+
+
+def process_tree_clear(pid: int) -> bool:
+    """只读核对本机命令的正整数 pid；发现原进程、关联进程或查询失败均返回 False。
+
+    POSIX 用创建时的独立进程组。Windows 快照保留已退出父进程的编号，能发现
+    仍存活的直属子进程。旧编号可能复用，只作为阻塞证据，绝不据此结束进程。
+    """
+    if type(pid) is not int or not 0 < pid <= 0x7fffffff:
+        return False
+    if os.name != "nt":
+        try:
+            os.killpg(pid, 0)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            return False
+        return False
+    import ctypes as ct
+    from ctypes import wintypes as win
+
+    class ProcessEntry(ct.Structure):
+        """Windows PROCESSENTRY32W 的原生布局，只使用 PID 和父 PID。"""
+
+        _fields_ = [("size", win.DWORD), ("usage", win.DWORD), ("pid", win.DWORD),
+                    ("heap", ct.c_size_t), ("module", win.DWORD), ("threads", win.DWORD),
+                    ("parent", win.DWORD), ("priority", win.LONG), ("flags", win.DWORD),
+                    ("name", win.WCHAR * 260)]  # 指针宽度必须与当前宿主匹配。
+
+    kernel = ct.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateToolhelp32Snapshot.restype = win.HANDLE
+    handle = kernel.CreateToolhelp32Snapshot(2, 0)  # TH32CS_SNAPPROCESS，仅枚举进程。
+    if handle in (None, ct.c_void_p(-1).value):
+        return False
+    snapshot = win.HANDLE(handle)
+    try:
+        entry = ProcessEntry(size=ct.sizeof(ProcessEntry))
+        if not kernel.Process32FirstW(snapshot, ct.byref(entry)):
+            return False
+        while True:
+            if pid in (entry.pid, entry.parent):
+                return False
+            if not kernel.Process32NextW(snapshot, ct.byref(entry)):
+                return ct.get_last_error() == 18  # 只有 ERROR_NO_MORE_FILES 才代表遍历完成。
+    finally:
+        kernel.CloseHandle(snapshot)
 
 
 def native_io_path(path: Path) -> Path:
@@ -155,8 +268,12 @@ class ProcessRunner:
             now = loop.time()
             if process.returncode is not None:
                 parent_exited_at = now if parent_exited_at is None else parent_exited_at
-                if now - parent_exited_at >= 0.15:
-                    # Windows 的旧 PID 可能已复用，不能再对已退出父进程执行 taskkill。
+                # 父进程退出通知可能早于管道 EOF。优先等待双流真正读完，仍受命令
+                # 总时限约束；观察到存活子进程时不能把遗留管道当成普通调度延迟。
+                elapsed = now - parent_exited_at
+                if elapsed >= min(1.0, self.limits.cleanup_grace_seconds) or (
+                    elapsed >= 0.15 and not process_tree_clear(process.pid)
+                ):
                     return "descendants_unconfirmed"
             if now >= deadline:
                 return "timeout"
@@ -311,6 +428,14 @@ class ProcessRunner:
                 raise TimeoutError  # 等待进程槽位已用尽 Run 预算，不能启动进程。
             if before_spawn is not None:
                 before_spawn()
+            from agent_harness.execution.containers import active_sandbox
+            if sandbox := active_sandbox.get():
+                # 搜索使用安装目录内固定的只读解析器，不加载项目模块。模型命令必有执行快照，不能冒充此入口。
+                from agent_harness.execution.search_worker import worker_argv
+                if python_execution is not None or stdin_bytes is None or argv != worker_argv():
+                    return await sandbox.run(self, argv, cwd, execution=python_execution, imports=python_paths,
+                        extra_env=extra_env, stdin=stdin_bytes, timeout_seconds=timeout_seconds, deadline=deadline,
+                        command_id=command_id, on_spawn=on_spawn)
             return await self._run(argv, cwd, timeout_seconds=timeout_seconds, deadline=deadline, extra_env=extra_env,
                                    python_paths=python_paths, python_execution=python_execution,
                                    command_id=command_id, on_spawn=on_spawn, stdin_bytes=stdin_bytes)
@@ -379,6 +504,8 @@ class ProcessRunner:
             command_deadline = min(command_deadline, deadline)
         cleanup_deadline: float | None = None
         spawn_unconfirmed = False
+        command_job = None  # 仅跟踪有持久编号的用户命令，其他宿主探测不改变执行环境。
+        remaining_pids = []  # 收尾时仍存活的后代，用于后续人工核对；None 表示枚举失败。
         async def launch() -> asyncio.subprocess.Process:
             """在创建任务实际获得调度时复核时限，返回本次新进程的句柄。"""
             if deadline is not None and loop.time() >= command_deadline:
@@ -413,6 +540,8 @@ class ProcessRunner:
                 process, confirmed = recovery.result()
                 spawn_unconfirmed = not confirmed
             if process is not None:
+                if os.name == "nt" and command_id is not None:
+                    command_job = _WindowsCommandJob(process)
                 if on_spawn is not None:
                     on_spawn(process.pid)
                 readers = [
@@ -425,6 +554,15 @@ class ProcessRunner:
                 tasks = [*readers, waiter]
                 if reason not in {"cancelled", "timeout"}:
                     reason = await self._watch(process, readers, waiter, capture, max(0.0, command_deadline - loop.time()))
+                    if command_job and reason in {"finished", "descendants_unconfirmed"}:
+                        if reason == "finished":
+                            # 仅给正常退出后的辅助进程留收尾时间，不延长命令预算或覆盖管道遗留的判定。
+                            end = min(command_deadline, loop.time() + self.limits.cleanup_grace_seconds)
+                            remaining_pids = await command_job.settled_pids(end)
+                        else:
+                            remaining_pids = command_job.remaining()
+                        if remaining_pids is None or remaining_pids:
+                            reason = "descendants_unconfirmed"
         except asyncio.CancelledError as exc:
             cancel_error = exc if cancel_error is None else cancel_error
             reason = "cancelled"
@@ -435,6 +573,9 @@ class ProcessRunner:
             reason = "timeout"
         except (OSError, ValueError):
             reason = "cancelled" if cancel_error is not None else "spawn_failed"
+        finally:
+            if command_job:
+                command_job.close()
         # 清理任务与调用方取消隔离；重复取消也只等待同一个有预算的清理操作。
         settling = asyncio.create_task(self._settle(process, tasks, capture, reason not in {"finished", "spawn_failed"}, cleanup_deadline))
         while not settling.done():
@@ -465,6 +606,8 @@ class ProcessRunner:
             "cancelled": cancel_error is not None, "cleanup_status": cleanup,
             "captured_bytes": capture.captured_bytes, "truncated": truncated, "error_code": error_code,
         }
+        if remaining_pids is None or remaining_pids:
+            result["remaining_pids"] = remaining_pids
         self.last_result = result
         if cancel_error is not None:
             cancel_error.harness_process_result = result

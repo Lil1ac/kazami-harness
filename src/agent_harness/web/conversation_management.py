@@ -13,6 +13,7 @@ from uuid import UUID
 from pydantic import Field
 
 from agent_harness.schemas import DataModel
+from agent_harness.runtime.control import ControlStore
 from agent_harness.storage.sessions import SessionError
 from agent_harness.storage.runs import StorageError
 from agent_harness.work.tasks import WorkStore, encode, now
@@ -142,7 +143,9 @@ class ConversationManager:
         except (StorageError, ValueError):
             raise ConversationError("conversation_not_found", "对话不存在或无法读取。", 404) from None
         source = self.manager.conversation_index.source_for(first)
-        return {"session_id": session_id, "default_title": " ".join(first.manifest.task.prompt.split())[:200] or "未命名对话",
+        task = first.manifest.task
+        title = task.issue.title if task.issue else " ".join(task.prompt.split())[:200]
+        return {"session_id": session_id, "default_title": title or "未命名对话",
                 "title_override": None, "assigned_project_id": source.id if source and source.registered else None,
                 "assigned_path": source.path if source and source.registered else None,
                 "assigned_label": source.label if source and source.registered else None,
@@ -177,7 +180,8 @@ class ConversationManager:
             if any(intent.state == "preparing" for intent in session.requests.values()):
                 return "存在尚未核对的追加准备，请先处理会话状态。"
             latest = self.manager._read_history(session.run_ids[-1])
-            if latest.result and latest.result.cleanup_status in {"unknown", "incomplete"}:
+            if (latest.result and latest.result.cleanup_status in {"unknown", "incomplete"}
+                    and not ControlStore(self.manager.runs_root).reviewed(latest, db)):
                 return "前轮进程清理尚未确认，请先核对。"
         except (StorageError, SessionError):
             return "轮次记录无法核对，暂时不能移动或删除。"
@@ -388,7 +392,10 @@ class ConversationManager:
                     self.store.event(db, session_id, {"type": "conversation_updated", "session_id": session_id})
             purge_ids = list(record["purge_ids"])  # 重试仍使用已冻结清单，不从残留目录重新推断范围。
             try:
-                await asyncio.to_thread(self.manager.memory_jobs.purge, session_id)
+                # 彻底删除始终覆盖此前插件留下的草案与证据索引，即使当前组合已停用记忆。
+                from agent_harness.web.memory_jobs import MemoryJobs
+                memory_cleanup = self.manager.memory_jobs or MemoryJobs(self.manager)
+                await asyncio.to_thread(memory_cleanup.purge, session_id)
                 await asyncio.to_thread(self._clean_files, record)
                 await asyncio.to_thread(self.manager.integrations.store.cleanup_files, session_id)
             except Exception:
@@ -405,6 +412,26 @@ class ConversationManager:
                     db.execute("UPDATE jobs SET body=? WHERE id=?", (encode(minimal), row[0]))
                     db.execute("DELETE FROM events WHERE scope=?", (row[0],))
                 db.execute("DELETE FROM lists WHERE id=?", (session_id,))
+                db.executemany("DELETE FROM issue_reviews WHERE run_id=?", [(identifier,) for identifier in purge_ids])
+                # 已拆出的工单独立存在，删除原会话时同时清除归属工单的原件及外部关联。
+                books = [json.loads(row[0]) for row in db.execute("SELECT body FROM issues")]
+                removed = {b["id"] for b in books if any(r["run_id"] in purge_ids for r in b["runs"])}
+                for key in removed:
+                    # 彻底删除仅清理本地关联与材料，永不删除远端分支、PR 或 Issue。
+                    from agent_harness.forge.store import TABLES
+                    for table in TABLES:
+                        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                            db.execute(f"DELETE FROM {table} WHERE issue=?", (key,))
+                    db.execute("DELETE FROM issue_search WHERE id=?", (key,))
+                    db.execute("DELETE FROM issue_materials WHERE issue=?", (key,))
+                    db.execute("DELETE FROM issue_dispatches WHERE issue=?", (key,))
+                    db.execute("DELETE FROM issues WHERE id=?", (key,))
+                for book in books:
+                    if book["id"] not in removed and removed.intersection(book["relations"]):
+                        for key in removed:
+                            book["relations"].pop(key, None)
+                        book["version"] += 1
+                        db.execute("UPDATE issues SET body=? WHERE id=?", (encode(book), book["id"]))
                 db.execute("DELETE FROM runtime_controls WHERE json_extract(body,'$.session_id')=?", (session_id,))
                 db.execute("DELETE FROM hook_state WHERE json_extract(body,'$.session_id')=?", (session_id,))
                 db.execute("DELETE FROM teams WHERE id=?", (session_id,))
@@ -435,7 +462,7 @@ class ConversationManager:
         paths = [root / ".sessions" / (str(UUID(record["session_id"])) + ".json")]
         for identifier in record["purge_ids"]:
             identifier = str(UUID(identifier))
-            paths.extend(root / prefix / identifier if prefix else root / identifier for prefix in ("", ".local-before", ".local-after", ".local-changes", ".project-files", ".projects"))
+            paths.extend(root / prefix / identifier if prefix else root / identifier for prefix in ("", ".local-before", ".local-after", ".local-changes", ".project-files", ".projects", ".issue-checks"))
         if record.get("purge_team_id"):
             paths.append(self.manager.projects.metadata_root / ".teams" / str(UUID(record["purge_team_id"])))
         # 先检查完整清单，不能遇到链接后已经删掉一半可恢复记录。

@@ -1,0 +1,27 @@
+{
+  "data": {
+    "cases": [],
+    "contrasts": [],
+    "dev": 12,
+    "disqualified_rounds": [
+      {
+        "arm": "candidate",
+        "microcredits": 167254304,
+        "number": 1,
+        "trials": 10
+      }
+    ],
+    "done": 37,
+    "groups": [],
+    "holdout": 24,
+    "max_trials": 132,
+    "patterns": [],
+    "protocol": "dc46244fb55a7e428c54b868d6ecb886fc3ce0c8a8e1f4d046806b4837de26ab",
+    "reason": "按 ecnu-plus 服务统计，保留两种原始模型回执名。留出集有 1 道漏标题按原顺序同难度补位，仍为 24 题。按用户要求停止。第二代完成 7 对开发评测，未完成留出比较，不启用策略。",
+    "simulated": false,
+    "spent_microcredits": 474958816,
+    "status": "paused",
+    "title": "Django · SWE-bench Verified"
+  },
+  "sha256": "cb8ecd57d2853c5bd97dc85b7a3b00171cbfe57e471024e86c77419127e5f82a"
+}

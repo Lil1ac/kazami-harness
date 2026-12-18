@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 
 from agent_harness.cli import main
+from agent_harness.composition import freeze_manifest, resolve
 from agent_harness.schemas import RunConfig, RunManifest, RunResult, TaskSpec
 from tests.helpers.models import configured_run
 from agent_harness.storage.runs import RunStore, StorageError
@@ -29,7 +30,7 @@ def test_utf8_round_trip_and_event_order(tmp_path: Path) -> None:
     second = store.append("tool_completed", {"output": "已读取：你好，世界"})
     history = RunStore.read(tmp_path / "runs", str(value.run_id))
 
-    assert history.manifest == value
+    assert history.manifest == freeze_manifest(value, resolve(value.config))
     assert [event.seq for event in history.events] == [1, 2, 3]
     assert history.events[-1].payload["output"] == "已读取：你好，世界"
     assert second.elapsed_ms >= first.elapsed_ms >= 0

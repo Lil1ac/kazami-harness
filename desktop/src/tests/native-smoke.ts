@@ -30,6 +30,15 @@ async function check(): Promise<void> {
     assert.equal(await native.readCredential('mcp', 'docs-a'), 'connection-a-secret');
     assert.equal(await native.readCredential('mcp', 'docs-b'), 'connection-b-secret');
     assert.ok(!(await readFile(path.join(directory, 'mcp-credentials/docs-a.enc'))).includes('connection-a-secret'));
+    // 同名连接仍须按用途分区，撤销托管账号不能清空 MCP 凭据。
+    const forgeToken = 'offline-forge-smoke-test';
+    await native.writeCredential('forge', 'docs-a', forgeToken);
+    assert.equal(await native.readCredential('forge', 'docs-a'), forgeToken);
+    assert.ok(!(await readFile(path.join(directory, 'forge-credentials/docs-a.enc'))).includes(forgeToken));
+    assert.equal(await native.readCredential('forge', 'docs-b'), '');
+    await native.writeCredential('forge', 'docs-a', '');
+    assert.equal(await native.readCredential('forge', 'docs-a'), '');
+    assert.equal(await native.readCredential('mcp', 'docs-a'), 'connection-a-secret');
     await native.writeCredential('mcp', 'docs-a', '');
     assert.equal(await native.readCredential('mcp', 'docs-a'), '');
     assert.equal(await native.readCredential('mcp', 'docs-b'), 'connection-b-secret');

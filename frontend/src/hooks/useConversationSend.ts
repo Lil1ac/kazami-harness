@@ -3,15 +3,21 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createFollowup, errorMessage, getJob, getRun, getPermissions } from '../api';
 import { useConfigDraft } from '../config';
 import { maxFollowupLength } from '../conversation';
+import { modelVersions } from '../modelSelection';
+import { isIssueDraft } from '../issues';
 import type { McpToolSelection } from '../mcpTypes';
 import type {
   ActionDecision,
   PermissionMode,
   ConversationView,
   FollowupRequest,
+  IssueDraft,
   HumanDecision,
   RunView,
   JobView,
+  ModelSelection,
+  OptionsResponse,
+  RoleModels,
   ProjectFileReference,
 } from '../types';
 
@@ -37,6 +43,10 @@ interface RepairChoice {
 interface SavedDraft {
   text: string; // 尚未发送或等待确认的可编辑文本。
   pending: PendingSend | null; // 无待确认请求时为空。
+  issueEdit?: {
+    parentId: string; // 修订仅能随这一轮的下一条普通消息提交。
+    draft: IssueDraft; // 保留用户确认的验收项编号与绑定。
+  };
 }
 
 /** 读取 sessionId 对应的会话草稿；存储损坏返回空草稿，不触发提交。 */
@@ -47,6 +57,8 @@ function readDraft(sessionId: string): SavedDraft {
       const pending = value.pending;
       return {
         text: value.text.slice(0, maxFollowupLength),
+        issueEdit: typeof value.issueEdit?.parentId === 'string' && isIssueDraft(value.issueEdit.draft)
+          ? value.issueEdit : undefined,
         pending:
           pending &&
           typeof pending.parentId === 'string' &&
@@ -65,7 +77,7 @@ function readDraft(sessionId: string): SavedDraft {
 /** 保存公开草稿；不把存储异常传播到交互，不修改已有服务端记录。 */
 function writeDraft(sessionId: string, value: SavedDraft): void {
   try {
-    if (value.text || value.pending)
+    if (value.text || value.pending || value.issueEdit)
       sessionStorage.setItem(`harness-chat:${sessionId}`, JSON.stringify(value));
     else sessionStorage.removeItem(`harness-chat:${sessionId}`);
   } catch {
@@ -73,13 +85,14 @@ function writeDraft(sessionId: string, value: SavedDraft): void {
   }
 }
 
-/** 在稳定 sessionId 下管理输入与幂等发送；run 为最新轮，确认后回调交付真实 RunView。 */
+/** 管理 sessionId 的续轮草稿与发送；run 为最新轮，目录用于切换时固定端点版本，确认后回调返回新轮。 */
 export function useConversationSend(
   sessionId: string,
   run: RunView | undefined,
   conversation: ConversationView,
   onConfirmed: (view: RunView) => void,
   fileReferences: ProjectFileReference[] = [],
+  modelProviders: OptionsResponse['model_providers'] = {},
 ) {
   const { draft } = useConfigDraft();
   const cache = useQueryClient();
@@ -105,6 +118,40 @@ export function useConversationSend(
   );
   const [text, setText] = useState(initial.text); // 同一会话内连续编辑，允许执行中预写下一条。
   const [pending, setPending] = useState<PendingSend | null>(initial.pending); // 只在明确确认后清除。
+  const [modelChoice, setModelChoice] = useState<{
+    parentId: string; // 限定选择所属的最新轮，查看其他历史轮不会修改它。
+    selection?: ModelSelection; // 显式选择的主模型，省略会沿用父轮冻结的绑定。
+    roles?: RoleModels; // 显式角色表，空表使两个角色都跟随主模型。
+    versions: Record<string, string>; // 用户选择时所见的主模型及各角色端点版本。
+  } | null>(null);
+  const plainTurn = Boolean(run && !run.active && !run.interrupted && run.result.stop_reason !== 'user_paused'
+    && !run.result.planning.pending && !permissionBlocked);
+  const [issueEdit, setIssueEdit] = useState(initial.issueEdit); // 刷新后只恢复草稿，绝不自动继承到另一父轮。
+  const issue = plainTurn && run?.issue && issueEdit?.parentId === conversation.latest_run_id
+    ? issueEdit.draft : undefined;
+  const selectedModel = plainTurn && modelChoice?.parentId === conversation.latest_run_id ? modelChoice : null;
+  const pendingConfig = pending?.body.config;
+  const nextModel = pendingConfig?.provider && pendingConfig.requested_model
+    ? { provider: pendingConfig.provider, requested_model: pendingConfig.requested_model }
+    : selectedModel?.selection ?? (run?.config.provider && run.config.requested_model
+      ? { provider: run.config.provider, requested_model: run.config.requested_model } : undefined);
+  const nextRoles = pendingConfig?.role_models ?? selectedModel?.roles ?? run?.config.role_models ?? {};
+
+  /** 将显式主模型 selection、独立角色 roles 绑定到当前父轮；省略的部分继承父轮，版本包含所有实际端点。 */
+  function changeModels(selection?: ModelSelection, roles?: RoleModels): void {
+    if (!plainTurn || !run || pending || run.run_id !== conversation.latest_run_id) return;
+    const main = selection ?? nextModel;
+    if (!main) return;
+    setModelChoice({ parentId: run.run_id, selection, roles, versions: modelVersions(modelProviders, main, roles ?? run.config.role_models) });
+  }
+
+  /** 设置下一普通轮的 role 模型，selection 为空时清除此角色覆盖并让其继承主模型。 */
+  function setRoleModel(role: keyof RoleModels, selection?: ModelSelection): void {
+    const roles = { ...nextRoles };
+    if (selection) roles[role] = selection;
+    else delete roles[role];
+    changeModels(selectedModel?.selection, roles);
+  }
   const [mode, setMode] = useState<'auto' | 'plan'>('auto'); // 只决定下一轮入口，不解除已存在的规划限制。
   const [permissionChoice, setPermissionChoice] = useState<{
     parentId: string;
@@ -145,9 +192,9 @@ export function useConversationSend(
   const [queuedJob, setQueuedJob] = useState<JobView | null>(null); // 已接纳作业，等待真正建立运行。
   useEffect(
     /* 持久化当前标签页草稿；此 effect 从不发送网络请求。 */ () => {
-      writeDraft(sessionId, { text, pending });
+      writeDraft(sessionId, { text, pending, issueEdit });
     },
-    [sessionId, text, pending],
+    [sessionId, text, pending, issueEdit],
   );
 
   const mutation = useMutation({
@@ -178,6 +225,8 @@ export function useConversationSend(
     ) => {
       setPending(null);
       setQueuedJob(null);
+      setModelChoice(null);
+      setIssueEdit(undefined);
       setPermissionChoice(
         /* 发送期间的新选择留给下一条，不能改变原请求或被新轮覆盖。 */ (choice) =>
           choice && choice.mode !== submission.body.config?.permission_mode
@@ -200,10 +249,16 @@ export function useConversationSend(
         /* 发送期间改变的开关属于下一条消息。 */ (choice) =>
           choice && choice.enabled !== submission.body.config?.skill_auto ? { ...choice, parentId: view.run_id } : null,
       );
-      setText(
-        /* 清空已发送正文，保留发送期间编辑的不同草稿。 */ (current) =>
-          current.trim() === submission.body.prompt ? '' : current,
-      );
+      if (submission.body.resume) {
+        // 运行恢复后，原段的未送达输入会转入新段，及时刷新旧回执，避免两处同时显示待处理。
+        void cache.invalidateQueries({ queryKey: ['runtime', submission.parentId] });
+      }
+      if (!submission.body.resume && !submission.body.decision && !submission.body.action_decision) {
+        setText(
+          /* 只有普通消息使用输入区草稿。回答与草稿同文也应保留未发送的草稿。 */ (current) =>
+            current.trim() === submission.body.prompt ? '' : current,
+        );
+      }
       onConfirmed(view);
     },
     onError: /* 确定未接纳的4xx清除待确认编号；网络/不确定结果保留原编号供明确重试。 */ (error, submission) => {
@@ -216,6 +271,10 @@ export function useConversationSend(
       ) {
         setPending(null);
         setQueuedJob(null);
+        if (detail.code === 'model_provider_changed') {
+          setModelChoice(null);
+          void cache.invalidateQueries({ queryKey: ['options'] });
+        }
         if (submission.body.decision || submission.body.action_decision) {
           void cache.invalidateQueries({ queryKey: ['run', submission.parentId] });
         }
@@ -269,11 +328,15 @@ export function useConversationSend(
       body: {
         request_id: crypto.randomUUID(),
         prompt: text.trim(),
+        ...(issue ? { issue: structuredClone(issue) } : {}),
         ...(mode === 'plan' ? { mode } : {}),
         ...(fileReferences.length ? { file_references: structuredClone(fileReferences) } : {}),
+        ...(selectedModel ? { model_versions: selectedModel.versions } : {}),
         // 冻结完整配置，后续修改草稿或技能时不改变幂等重试的原请求。
         config: structuredClone({
           ...overrides,
+          ...selectedModel?.selection,
+          ...(selectedModel?.roles ? { role_models: selectedModel.roles } : {}),
           permission_mode: permissionMode,
           memory,
           ...(autoRepair !== undefined ? { auto_repair: autoRepair } : {}),
@@ -357,6 +420,14 @@ export function useConversationSend(
     mutation.mutate(submission);
   }
   return {
+    issue,
+    canEditIssue: plainTurn && !pending && conversation.can_continue && run?.run_id === conversation.latest_run_id,
+    reviseIssue: /* 只把修订附在待发送草稿上，实际发送仍需用户操作。 */ (draft: IssueDraft | null) =>
+      setIssueEdit(draft ? { parentId: conversation.latest_run_id, draft } : undefined),
+    nextModel,
+    nextRoles,
+    setRoleModel,
+    setNextModel: /* 显式改选主模型时保留已有的角色草稿。 */ (main: ModelSelection) => changeModels(main, selectedModel?.roles),
     resume,
     permissionBlocked,
     permissionMode,

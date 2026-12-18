@@ -1,0 +1,1210 @@
+{
+  "seed": "versions-20261211-01",
+  "revision": "c104f840cc67f8b6eec6f759ebc8b2693d585d4a",
+  "dataset_sha256": "a45b1fe4e2f0c8390b2b2938ac83e92ed5979000856808f3679c07812e9e6dcd",
+  "excluded": [
+    "astropy__astropy-13033",
+    "astropy__astropy-13398",
+    "astropy__astropy-13579",
+    "astropy__astropy-13977",
+    "astropy__astropy-14096",
+    "astropy__astropy-14182",
+    "astropy__astropy-14309",
+    "astropy__astropy-14369",
+    "astropy__astropy-14539",
+    "astropy__astropy-14598",
+    "astropy__astropy-14995",
+    "astropy__astropy-7166",
+    "django__django-11087",
+    "django__django-11239",
+    "django__django-11265",
+    "django__django-11451",
+    "django__django-11749",
+    "django__django-11885",
+    "django__django-11951",
+    "django__django-12708",
+    "django__django-12713",
+    "django__django-12754",
+    "django__django-13012",
+    "django__django-13112",
+    "django__django-13212",
+    "django__django-13512",
+    "django__django-13551",
+    "django__django-13568",
+    "django__django-13658",
+    "django__django-14007",
+    "django__django-14053",
+    "django__django-14089",
+    "django__django-14349",
+    "django__django-14559",
+    "django__django-14580",
+    "django__django-14765",
+    "django__django-15022",
+    "django__django-15128",
+    "django__django-15252",
+    "django__django-15382",
+    "django__django-15525",
+    "django__django-15561",
+    "django__django-15563",
+    "django__django-15629",
+    "django__django-15916",
+    "django__django-15987",
+    "django__django-16082",
+    "django__django-16100",
+    "django__django-16136",
+    "django__django-16139",
+    "django__django-16255",
+    "django__django-16429",
+    "django__django-16612",
+    "django__django-17029",
+    "django__django-9296",
+    "matplotlib__matplotlib-22865",
+    "matplotlib__matplotlib-22871",
+    "matplotlib__matplotlib-23314",
+    "matplotlib__matplotlib-24570",
+    "matplotlib__matplotlib-24627",
+    "matplotlib__matplotlib-25287",
+    "matplotlib__matplotlib-25311",
+    "matplotlib__matplotlib-25775",
+    "matplotlib__matplotlib-25960",
+    "matplotlib__matplotlib-26113",
+    "mwaskom__seaborn-3069",
+    "mwaskom__seaborn-3187",
+    "pallets__flask-5014",
+    "psf__requests-1142",
+    "psf__requests-1766",
+    "psf__requests-1921",
+    "psf__requests-2317",
+    "psf__requests-2931",
+    "psf__requests-5414",
+    "psf__requests-6028",
+    "pydata__xarray-3095",
+    "pydata__xarray-4075",
+    "pydata__xarray-4094",
+    "pydata__xarray-4966",
+    "pydata__xarray-6461",
+    "pydata__xarray-6599",
+    "pydata__xarray-6721",
+    "pydata__xarray-6938",
+    "pydata__xarray-6992",
+    "pydata__xarray-7229",
+    "pylint-dev__pylint-4551",
+    "pylint-dev__pylint-4604",
+    "pylint-dev__pylint-6386",
+    "pylint-dev__pylint-6528",
+    "pylint-dev__pylint-8898",
+    "pytest-dev__pytest-10356",
+    "pytest-dev__pytest-5262",
+    "pytest-dev__pytest-5787",
+    "pytest-dev__pytest-5809",
+    "pytest-dev__pytest-6197",
+    "pytest-dev__pytest-6202",
+    "pytest-dev__pytest-7324",
+    "pytest-dev__pytest-7432",
+    "pytest-dev__pytest-7521",
+    "pytest-dev__pytest-7571",
+    "pytest-dev__pytest-8399",
+    "scikit-learn__scikit-learn-10844",
+    "scikit-learn__scikit-learn-12585",
+    "scikit-learn__scikit-learn-12682",
+    "scikit-learn__scikit-learn-12973",
+    "scikit-learn__scikit-learn-13135",
+    "scikit-learn__scikit-learn-13496",
+    "scikit-learn__scikit-learn-14141",
+    "scikit-learn__scikit-learn-14629",
+    "scikit-learn__scikit-learn-25102",
+    "scikit-learn__scikit-learn-25747",
+    "scikit-learn__scikit-learn-26323",
+    "sphinx-doc__sphinx-10435",
+    "sphinx-doc__sphinx-10449",
+    "sphinx-doc__sphinx-10614",
+    "sphinx-doc__sphinx-7462",
+    "sphinx-doc__sphinx-7748",
+    "sphinx-doc__sphinx-8056",
+    "sphinx-doc__sphinx-8548",
+    "sphinx-doc__sphinx-8551",
+    "sphinx-doc__sphinx-8593",
+    "sphinx-doc__sphinx-8638",
+    "sphinx-doc__sphinx-9229",
+    "sphinx-doc__sphinx-9230",
+    "sphinx-doc__sphinx-9461",
+    "sphinx-doc__sphinx-9591",
+    "sphinx-doc__sphinx-9698",
+    "sympy__sympy-12481",
+    "sympy__sympy-12489",
+    "sympy__sympy-13852",
+    "sympy__sympy-13877",
+    "sympy__sympy-14248",
+    "sympy__sympy-14531",
+    "sympy__sympy-14976",
+    "sympy__sympy-15345",
+    "sympy__sympy-16450",
+    "sympy__sympy-17318",
+    "sympy__sympy-18199",
+    "sympy__sympy-19495",
+    "sympy__sympy-20590",
+    "sympy__sympy-20916",
+    "sympy__sympy-21379",
+    "sympy__sympy-21612",
+    "sympy__sympy-22914",
+    "sympy__sympy-23950",
+    "sympy__sympy-24213",
+    "sympy__sympy-24443",
+    "sympy__sympy-24562"
+  ],
+  "eligible": 352,
+  "baseline": "cad94284aca17685b1bbf41812d5b9b7657591b3",
+  "archives": {
+    "B": "199414d634ff7eaec6d87839801caa2c7ba0b6484b8172008a0d378996433e54",
+    "C": "26dcfb4fd3f93a4493575a05eece3c4cc63fb204ed378b3a9956dcdeb79e1112"
+  },
+  "cases": [
+    {
+      "instance_id": "django__django-16661",
+      "repo": "django/django",
+      "difficulty": "15 min - 1 hour",
+      "base_commit": "d687febce5868545f99974d2499a91f81a32fef5",
+      "split": "dev",
+      "stability": false,
+      "record_sha256": "586c0344b299805e78b03420c352ada879d4c69ba98cccff8ae4052bc7e17b3a",
+      "suite_sha256": "fb20fa5c320383685e8192b928a3348b0d760f8d4abb426cc0587bb3a774c646"
+    },
+    {
+      "instance_id": "django__django-16145",
+      "repo": "django/django",
+      "difficulty": "<15 min fix",
+      "base_commit": "93d4c9ea1de24eb391cb2b3561b6703fd46374df",
+      "split": "dev",
+      "stability": false,
+      "record_sha256": "4952de95b3b44f9eb31126be2c7c01ad040afebd53c9ca8819dd97952e8b2420",
+      "suite_sha256": "8cbde59da55259091b5aadf68fe71110b3da2bbf3ad7308088cf722f1d04aa7a"
+    },
+    {
+      "instance_id": "sympy__sympy-23413",
+      "repo": "sympy/sympy",
+      "difficulty": "15 min - 1 hour",
+      "base_commit": "10de1a18a0efac0b19b611e40c928250dda688bf",
+      "split": "dev",
+      "stability": false,
+      "record_sha256": "854d0e94a684e96368cde7a601765f59f6cb3ea7549f46f20f9fb39d0e0a4020",
+      "suite_sha256": "6d5010abd0a8d1970b1596a28fd668f3f71e2f06a08105ce0255522ba7192f27"
+    },
+    {
+      "instance_id": "sphinx-doc__sphinx-8721",
+      "repo": "sphinx-doc/sphinx",
+      "difficulty": "<15 min fix",
+      "base_commit": "82ef497a8c88f0f6e50d84520e7276bfbf65025d",
+      "split": "dev",
+      "stability": false,
+      "record_sha256": "c10e6752d63de7f41d1589a1db5cff740873bf95c91338dddbf039a36628e4a7",
+      "suite_sha256": "0652601cf0ebb2f430fa20def9b07d38d0dfa3a6f70c51ef154a40e244abef25"
+    },
+    {
+      "instance_id": "django__django-13128",
+      "repo": "django/django",
+      "difficulty": "1-4 hours",
+      "base_commit": "2d67222472f80f251607ae1b720527afceba06ad",
+      "split": "test",
+      "stability": false,
+      "record_sha256": "535dd618149f17cedab97d69091723db2596ac36b61d141d143ddfb962a85372",
+      "suite_sha256": "cd7c4e9032956eb9d84a8ae89dc1a83bd87fe0e8c5ccc25d72dbbdad367a9893"
+    },
+    {
+      "instance_id": "pydata__xarray-7233",
+      "repo": "pydata/xarray",
+      "difficulty": "15 min - 1 hour",
+      "base_commit": "51d37d1be95547059251076b3fadaa317750aab3",
+      "split": "test",
+      "stability": false,
+      "record_sha256": "21ee8f32f81c38dfa8bb875d28f76a9164c264dfcbba56793575d4429302f5a4",
+      "suite_sha256": "b273a4031db73e7921f40a12731aea505956110053eafe64241bf88f47d07b76"
+    },
+    {
+      "instance_id": "django__django-13417",
+      "repo": "django/django",
+      "difficulty": "<15 min fix",
+      "base_commit": "71ae1ab0123582cc5bfe0f7d5f4cc19a9412f396",
+      "split": "test",
+      "stability": false,
+      "record_sha256": "b9a583d2c98d85934d8fcdfd09694dc7b7d6bbeee950e06dab7589288aa95259",
+      "suite_sha256": "4153cf5f49f1c5f39a7498278fb50ac82a3967f8996d552f6f4409fd79614090"
+    },
+    {
+      "instance_id": "django__django-16527",
+      "repo": "django/django",
+      "difficulty": "15 min - 1 hour",
+      "base_commit": "bd366ca2aeffa869b7dbc0b0aa01caea75e6dc31",
+      "split": "test",
+      "stability": false,
+      "record_sha256": "cedcd7b5a679705d44b47b89d23f68e53c930e5bd1649b21cf975f5337dd65e9",
+      "suite_sha256": "befb8b24e16109c3ab0c0d5835d849d22ae82768d6189792c0b4a47b03dfc9bb"
+    },
+    {
+      "instance_id": "django__django-10973",
+      "repo": "django/django",
+      "difficulty": "15 min - 1 hour",
+      "base_commit": "ddb293685235fd09e932805771ae97f72e817181",
+      "split": "test",
+      "stability": false,
+      "record_sha256": "4131acc852926c389276f0778d32d7c4dc75cfeff7883b316abe9c589ed39346",
+      "suite_sha256": "b28d9fc281334bc00a38e5226c23bfa7895c386be9e4cdd64aab3c386fdd017e"
+    },
+    {
+      "instance_id": "django__django-11133",
+      "repo": "django/django",
+      "difficulty": "<15 min fix",
+      "base_commit": "879cc3da6249e920b8d54518a0ae06de835d7373",
+      "split": "test",
+      "stability": false,
+      "record_sha256": "c46deaf1747484e915a813531e1439fb5bffbf5f3fa1ad29d13f7286aa837c15",
+      "suite_sha256": "f3031d76c6e85bf206a0112bd3f78023b3a9b498283910b97d9a0489133ca2f0"
+    },
+    {
+      "instance_id": "astropy__astropy-7671",
+      "repo": "astropy/astropy",
+      "difficulty": "15 min - 1 hour",
+      "base_commit": "a7141cd90019b62688d507ae056298507678c058",
+      "split": "test",
+      "stability": false,
+      "record_sha256": "c292f04e89abd4fc80b5703d37fe527656502faf7bf19285350dc1a7f9e8061b",
+      "suite_sha256": "93e5520564d474c31cb3ceee6354dd3f9235867e88f81cba9e2585ade060751f"
+    },
+    {
+      "instance_id": "django__django-16938",
+      "repo": "django/django",
+      "difficulty": "15 min - 1 hour",
+      "base_commit": "1136aa5005f0ae70fea12796b7e37d6f027b9263",
+      "split": "test",
+      "stability": true,
+      "record_sha256": "7a5533357b928b372bc2dd4cf3b80cd1f75e8cf20836c86254185b6849fe9512",
+      "suite_sha256": "07abbcad95378d3136d472903be6034213e166e3f702b852e4402c4beaccc34d"
+    },
+    {
+      "instance_id": "sympy__sympy-16886",
+      "repo": "sympy/sympy",
+      "difficulty": "<15 min fix",
+      "base_commit": "c50643a49811e9fe2f4851adff4313ad46f7325e",
+      "split": "test",
+      "stability": false,
+      "record_sha256": "332222031bdadff3eedcc94c57c82fd35b5259924b5110cc67df51e5bf0eb03a",
+      "suite_sha256": "e55112c4e670183f95d63d89514a75f5ce41ed08867cc9c4ea505e7ae6a8a7dd"
+    },
+    {
+      "instance_id": "django__django-10097",
+      "repo": "django/django",
+      "difficulty": "<15 min fix",
+      "base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+      "split": "test",
+      "stability": true,
+      "record_sha256": "0891bcb949c810d2eea8e70d8ee1758d89af2ddc17817f2a049f955df8540097",
+      "suite_sha256": "9f48e4b5b73df8a1f40e49a20df17def1d2a150e2e470276ae7ca5e8967d474c"
+    },
+    {
+      "instance_id": "django__django-15280",
+      "repo": "django/django",
+      "difficulty": "15 min - 1 hour",
+      "base_commit": "973fa566521037ac140dcece73fceae50ee522f1",
+      "split": "test",
+      "stability": false,
+      "record_sha256": "57af11b0201dce5c9072c5c92dddc5e3d569dab53c62867a7871f30303c22ab1",
+      "suite_sha256": "8b120e6d9a6363c42cad1fa47d64aed5e9ab964f6b65c508e087007aeab04320"
+    },
+    {
+      "instance_id": "django__django-14140",
+      "repo": "django/django",
+      "difficulty": "15 min - 1 hour",
+      "base_commit": "45814af6197cfd8f4dc72ee43b90ecde305a1d5a",
+      "split": "test",
+      "stability": false,
+      "record_sha256": "44e1a7cd1a3b1b9957769618a700a2fef02046efdd8f75148e5e65d0f2771048",
+      "suite_sha256": "fab206e491782251587d9bee5e2cb2b7bdb2b6d5e0d8a0d63dcef99cbeb4eaba"
+    },
+    {
+      "instance_id": "matplotlib__matplotlib-20488",
+      "repo": "matplotlib/matplotlib",
+      "difficulty": "15 min - 1 hour",
+      "base_commit": "b7ce415c15eb39b026a097a2865da73fbcf15c9c",
+      "split": "test",
+      "stability": true,
+      "record_sha256": "82cc8906d59533c914e0c8e1e890cb02f45e98c0269508b74da8909f8c0633bf",
+      "suite_sha256": "fbb39509b52c08817d2fcdbcdbde877b61a29e3a5277970e8d841ad1f1156f3f"
+    },
+    {
+      "instance_id": "scikit-learn__scikit-learn-25973",
+      "repo": "scikit-learn/scikit-learn",
+      "difficulty": "<15 min fix",
+      "base_commit": "10dbc142bd17ccf7bd38eec2ac04b52ce0d1009e",
+      "split": "test",
+      "stability": false,
+      "record_sha256": "5db6d6dbe7e031721dc5ea158ec796824ea6fa3cd1315ca017a6bc780ef1dc35",
+      "suite_sha256": "0b78de782302d0aa592cf675795dc4c1561dde1875ef4487dc7eb95290985ed7"
+    },
+    {
+      "instance_id": "django__django-11964",
+      "repo": "django/django",
+      "difficulty": "<15 min fix",
+      "base_commit": "fc2b1cc926e34041953738e58fa6ad3053059b22",
+      "split": "test",
+      "stability": false,
+      "record_sha256": "c07d644633012a846b63349b1de02c37a3bef38055bd246baa2b56ac4a8958f6",
+      "suite_sha256": "9062663bbba1d53e855ec5b68cdff00178bbd6e93a76eee770a6d2927cbf0bc5"
+    },
+    {
+      "instance_id": "sympy__sympy-12096",
+      "repo": "sympy/sympy",
+      "difficulty": "<15 min fix",
+      "base_commit": "d7c3045115693e887bcd03599b7ca4650ac5f2cb",
+      "split": "test",
+      "stability": false,
+      "record_sha256": "f0b73332fe7ab6e7e5214351b481da64e748ca6410cf15534f9875de4c73f298",
+      "suite_sha256": "782932cc683b0ae2ce7426072cfdb61faf8fa410e41db9672d042534be2699e7"
+    },
+    {
+      "instance_id": "sphinx-doc__sphinx-7757",
+      "repo": "sphinx-doc/sphinx",
+      "difficulty": "15 min - 1 hour",
+      "base_commit": "212fd67b9f0b4fae6a7c3501fdf1a9a5b2801329",
+      "split": "test",
+      "stability": false,
+      "record_sha256": "dcff0fe19ff6ad111eadfa691dfe0e9349f91875e2d2b5c73b7d09fdb2b20722",
+      "suite_sha256": "01ca6967c7da37dcd427af6ab833d57ba67f3262efe25e5b30008c6939bb4b7d"
+    },
+    {
+      "instance_id": "scikit-learn__scikit-learn-14894",
+      "repo": "scikit-learn/scikit-learn",
+      "difficulty": "15 min - 1 hour",
+      "base_commit": "fdbaa58acbead5a254f2e6d597dc1ab3b947f4c6",
+      "split": "test",
+      "stability": true,
+      "record_sha256": "9e10c5f45b2f1019366ab0495e67b7738ff30d0d1cebf5e62a18ac46a0e7d1a7",
+      "suite_sha256": "a42090bf306daa7365f86df4503abef22882fe4fd47295cc27b073df83d285cc"
+    },
+    {
+      "instance_id": "django__django-14771",
+      "repo": "django/django",
+      "difficulty": "15 min - 1 hour",
+      "base_commit": "4884a87e022056eda10534c13d74e49b8cdda632",
+      "split": "test",
+      "stability": false,
+      "record_sha256": "3a2a66dabcb8a52de3d3b12fd7552a3b7fd50ca947de9be89ce73e704ec435d4",
+      "suite_sha256": "ce912eefdeae8db8f241c66f61b3e41519ce2eb2025e08b8e0a2ed6745eff89f"
+    },
+    {
+      "instance_id": "django__django-15098",
+      "repo": "django/django",
+      "difficulty": "15 min - 1 hour",
+      "base_commit": "2c7846d992ca512d36a73f518205015c88ed088c",
+      "split": "test",
+      "stability": true,
+      "record_sha256": "ebd0106d54654967aef47df385c7b7cd450f6072592e3ff80de50db7c6544477",
+      "suite_sha256": "f090f12e1fd021512c62c633178baed13c663dd0b1d690e9ccfd658edeb8e098"
+    },
+    {
+      "instance_id": "django__django-16662",
+      "repo": "django/django",
+      "difficulty": "15 min - 1 hour",
+      "base_commit": "0eb3e9bd754e4c9fac8b616b705178727fc8031e",
+      "split": "test",
+      "stability": false,
+      "record_sha256": "65f07c2f68fa6a2141d5188cd94848af12ff7539b0c357e04beee9631217ba38",
+      "suite_sha256": "e922ac103f85e76a553ee08f6a1df66da7522ef86fa579774a53cf5bc9fbf778"
+    },
+    {
+      "instance_id": "sphinx-doc__sphinx-9367",
+      "repo": "sphinx-doc/sphinx",
+      "difficulty": "<15 min fix",
+      "base_commit": "6918e69600810a4664e53653d6ff0290c3c4a788",
+      "split": "test",
+      "stability": false,
+      "record_sha256": "38b5b7b8103da82eae21696e1c4cdd454da80a0d7538701a5bc8dccaa2464f4d",
+      "suite_sha256": "7f85acc529d09cd319e9fc7849c9616b5753941a5b9cb766232282a8830d62d7"
+    },
+    {
+      "instance_id": "django__django-16595",
+      "repo": "django/django",
+      "difficulty": "<15 min fix",
+      "base_commit": "f9fe062de5fc0896d6bbbf3f260b5c44473b3c77",
+      "split": "test",
+      "stability": false,
+      "record_sha256": "0d8fc5772f61be8df5922778eb57fbfbada79da92d99df11e63d3ea9cc8157b7",
+      "suite_sha256": "0b41f637bb554b4c0335fdde6530020e2616c87678a9fc4110969bfffd2ccb3d"
+    },
+    {
+      "instance_id": "django__django-11820",
+      "repo": "django/django",
+      "difficulty": "<15 min fix",
+      "base_commit": "c2678e49759e5c4c329bff0eeca2886267005d21",
+      "split": "test",
+      "stability": false,
+      "record_sha256": "903347653a40a0fcca8117d57c40635d8e2996ba1c7778305fc268b43cbb7896",
+      "suite_sha256": "cc77f6ce588e69d265a628a4fa7c4b5d1e6e3262566defc365d22c087bb27ce4"
+    },
+    {
+      "instance_id": "sympy__sympy-22080",
+      "repo": "sympy/sympy",
+      "difficulty": "15 min - 1 hour",
+      "base_commit": "3f8c8c2377cb8e0daaf8073e8d03ac7d87580813",
+      "split": "test",
+      "stability": true,
+      "record_sha256": "3492e7e658b182f7d8f913e7b91acf3917447c022b222d990cb571322c9a046e",
+      "suite_sha256": "fde19b0dfbe1db4a02eb426bb46af99bda5577100ad9313c3faf17e04bded66d"
+    },
+    {
+      "instance_id": "pytest-dev__pytest-10051",
+      "repo": "pytest-dev/pytest",
+      "difficulty": "15 min - 1 hour",
+      "base_commit": "aa55975c7d3f6c9f6d7f68accc41bb7cadf0eb9a",
+      "split": "test",
+      "stability": false,
+      "record_sha256": "9fba9e27b897472041659b55e985340fc7311313d40c73f1444fc159cb1251dd",
+      "suite_sha256": "12d9a16b2c77cfd2a72070dfbbebeae0acee7ceef7f8a9faa7376e8707f8e015"
+    },
+    {
+      "instance_id": "sympy__sympy-20428",
+      "repo": "sympy/sympy",
+      "difficulty": "15 min - 1 hour",
+      "base_commit": "c0e85160406f9bf2bcaa2992138587668a1cd0bc",
+      "split": "test",
+      "stability": false,
+      "record_sha256": "8361e01b8c1d2455d6e6fcd2eadfa54dc1ba6a29312eb2e8eebb00fc4dc7b6d9",
+      "suite_sha256": "c30fb526c5f0c19f5257b0bc432352c122d86dc52b9ec26dd327903a19eedc1e"
+    },
+    {
+      "instance_id": "django__django-15930",
+      "repo": "django/django",
+      "difficulty": "<15 min fix",
+      "base_commit": "63884829acd207404f2a5c3cc1d6b4cd0a822b70",
+      "split": "test",
+      "stability": false,
+      "record_sha256": "96850b25fe20f3b1a1e5ff4d4a70b04f943920785ec28499934bedd56db14d08",
+      "suite_sha256": "477fd494081e019a4d4ce08f0bb53c8bb80542fb6280940dea9394b3427d98de"
+    },
+    {
+      "instance_id": "sympy__sympy-15976",
+      "repo": "sympy/sympy",
+      "difficulty": "15 min - 1 hour",
+      "base_commit": "701441853569d370506514083b995d11f9a130bd",
+      "split": "test",
+      "stability": false,
+      "record_sha256": "d114d9a8670bd61e1ff1792b8cdf7b664e0674746145cc4d3495c0f7f5044974",
+      "suite_sha256": "8a8ac7d6b06a28e6205e73e368564019c3736626aaaf6722ba7af73f7f935c9f"
+    },
+    {
+      "instance_id": "matplotlib__matplotlib-24177",
+      "repo": "matplotlib/matplotlib",
+      "difficulty": "<15 min fix",
+      "base_commit": "493d608e39d32a67173c23a7bbc47d6bfedcef61",
+      "split": "test",
+      "stability": false,
+      "record_sha256": "a4d46c1e449b64ba9569f9b7772cba79b1a0de326d723e1056688416d796a68f",
+      "suite_sha256": "92d1b8153de5081dd7ab939209c53a69a4607632a1e2e9a6ae82ac8299a46f71"
+    }
+  ],
+  "arms": {
+    "A": "mini-SWE-agent 2.4.6",
+    "B": "AgentHarness cad9428",
+    "C": "AgentHarness 工作区 2026-12-11"
+  },
+  "schedule": [
+    {
+      "case": "django__django-16661",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-16661",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-16661",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-16145",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-16145",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-16145",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "sympy__sympy-23413",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "sympy__sympy-23413",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "sympy__sympy-23413",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "sphinx-doc__sphinx-8721",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "sphinx-doc__sphinx-8721",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "sphinx-doc__sphinx-8721",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-13128",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-13128",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-13128",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "pydata__xarray-7233",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "pydata__xarray-7233",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "pydata__xarray-7233",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-13417",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-13417",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-13417",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-16527",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-16527",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-16527",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-10973",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-10973",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-10973",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-11133",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-11133",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-11133",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "astropy__astropy-7671",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "astropy__astropy-7671",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "astropy__astropy-7671",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-16938",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-16938",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-16938",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "sympy__sympy-16886",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "sympy__sympy-16886",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "sympy__sympy-16886",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-10097",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-10097",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-10097",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-15280",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-15280",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-15280",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-14140",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-14140",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-14140",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "matplotlib__matplotlib-20488",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "matplotlib__matplotlib-20488",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "matplotlib__matplotlib-20488",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "scikit-learn__scikit-learn-25973",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "scikit-learn__scikit-learn-25973",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "scikit-learn__scikit-learn-25973",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-11964",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-11964",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-11964",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "sympy__sympy-12096",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "sympy__sympy-12096",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "sympy__sympy-12096",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "sphinx-doc__sphinx-7757",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "sphinx-doc__sphinx-7757",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "sphinx-doc__sphinx-7757",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "scikit-learn__scikit-learn-14894",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "scikit-learn__scikit-learn-14894",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "scikit-learn__scikit-learn-14894",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-14771",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-14771",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-14771",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-15098",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-15098",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-15098",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-16662",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-16662",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-16662",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "sphinx-doc__sphinx-9367",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "sphinx-doc__sphinx-9367",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "sphinx-doc__sphinx-9367",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-16595",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-16595",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-16595",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-11820",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-11820",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-11820",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "sympy__sympy-22080",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "sympy__sympy-22080",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "sympy__sympy-22080",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "pytest-dev__pytest-10051",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "pytest-dev__pytest-10051",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "pytest-dev__pytest-10051",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "sympy__sympy-20428",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "sympy__sympy-20428",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "sympy__sympy-20428",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-15930",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-15930",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-15930",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "sympy__sympy-15976",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "sympy__sympy-15976",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "sympy__sympy-15976",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "matplotlib__matplotlib-24177",
+      "arm": "C",
+      "repeat": 0
+    },
+    {
+      "case": "matplotlib__matplotlib-24177",
+      "arm": "A",
+      "repeat": 0
+    },
+    {
+      "case": "matplotlib__matplotlib-24177",
+      "arm": "B",
+      "repeat": 0
+    },
+    {
+      "case": "django__django-10097",
+      "arm": "B",
+      "repeat": 1
+    },
+    {
+      "case": "django__django-10097",
+      "arm": "C",
+      "repeat": 1
+    },
+    {
+      "case": "django__django-10097",
+      "arm": "A",
+      "repeat": 1
+    },
+    {
+      "case": "django__django-15098",
+      "arm": "C",
+      "repeat": 1
+    },
+    {
+      "case": "django__django-15098",
+      "arm": "A",
+      "repeat": 1
+    },
+    {
+      "case": "django__django-15098",
+      "arm": "B",
+      "repeat": 1
+    },
+    {
+      "case": "django__django-16938",
+      "arm": "A",
+      "repeat": 1
+    },
+    {
+      "case": "django__django-16938",
+      "arm": "B",
+      "repeat": 1
+    },
+    {
+      "case": "django__django-16938",
+      "arm": "C",
+      "repeat": 1
+    },
+    {
+      "case": "sympy__sympy-22080",
+      "arm": "B",
+      "repeat": 1
+    },
+    {
+      "case": "sympy__sympy-22080",
+      "arm": "C",
+      "repeat": 1
+    },
+    {
+      "case": "sympy__sympy-22080",
+      "arm": "A",
+      "repeat": 1
+    },
+    {
+      "case": "matplotlib__matplotlib-20488",
+      "arm": "C",
+      "repeat": 1
+    },
+    {
+      "case": "matplotlib__matplotlib-20488",
+      "arm": "A",
+      "repeat": 1
+    },
+    {
+      "case": "matplotlib__matplotlib-20488",
+      "arm": "B",
+      "repeat": 1
+    },
+    {
+      "case": "scikit-learn__scikit-learn-14894",
+      "arm": "A",
+      "repeat": 1
+    },
+    {
+      "case": "scikit-learn__scikit-learn-14894",
+      "arm": "B",
+      "repeat": 1
+    },
+    {
+      "case": "scikit-learn__scikit-learn-14894",
+      "arm": "C",
+      "repeat": 1
+    },
+    {
+      "case": "django__django-10097",
+      "arm": "C",
+      "repeat": 2
+    },
+    {
+      "case": "django__django-10097",
+      "arm": "A",
+      "repeat": 2
+    },
+    {
+      "case": "django__django-10097",
+      "arm": "B",
+      "repeat": 2
+    },
+    {
+      "case": "django__django-15098",
+      "arm": "A",
+      "repeat": 2
+    },
+    {
+      "case": "django__django-15098",
+      "arm": "B",
+      "repeat": 2
+    },
+    {
+      "case": "django__django-15098",
+      "arm": "C",
+      "repeat": 2
+    },
+    {
+      "case": "django__django-16938",
+      "arm": "B",
+      "repeat": 2
+    },
+    {
+      "case": "django__django-16938",
+      "arm": "C",
+      "repeat": 2
+    },
+    {
+      "case": "django__django-16938",
+      "arm": "A",
+      "repeat": 2
+    },
+    {
+      "case": "sympy__sympy-22080",
+      "arm": "C",
+      "repeat": 2
+    },
+    {
+      "case": "sympy__sympy-22080",
+      "arm": "A",
+      "repeat": 2
+    },
+    {
+      "case": "sympy__sympy-22080",
+      "arm": "B",
+      "repeat": 2
+    },
+    {
+      "case": "matplotlib__matplotlib-20488",
+      "arm": "A",
+      "repeat": 2
+    },
+    {
+      "case": "matplotlib__matplotlib-20488",
+      "arm": "B",
+      "repeat": 2
+    },
+    {
+      "case": "matplotlib__matplotlib-20488",
+      "arm": "C",
+      "repeat": 2
+    },
+    {
+      "case": "scikit-learn__scikit-learn-14894",
+      "arm": "B",
+      "repeat": 2
+    },
+    {
+      "case": "scikit-learn__scikit-learn-14894",
+      "arm": "C",
+      "repeat": 2
+    },
+    {
+      "case": "scikit-learn__scikit-learn-14894",
+      "arm": "A",
+      "repeat": 2
+    }
+  ],
+  "grader": "swebench==4.1.0",
+  "limits": {
+    "cpus": 2,
+    "memory_gib": 4,
+    "network": "none",
+    "agent_seconds": 1200,
+    "requests": 60
+  },
+  "model": null,
+  "approved_model_requests": 0
+}

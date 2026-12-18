@@ -9,7 +9,7 @@ import pytest
 import httpx
 from fastapi.testclient import TestClient
 from agent_harness.config import load_config
-from agent_harness.evaluation.budget import RESERVATION_PICOS
+from agent_harness.evaluation.budget import BatchBudget, RESERVATION_PICOS, validate_billing_config
 from agent_harness.evaluation.engine import context_profile, evaluate, read_report, save_report, trial_input_evidence, trial_schedule
 from agent_harness.evaluation.models import Experiment, preset_groups, Suite
 from agent_harness.evaluation.report import summarize
@@ -18,6 +18,81 @@ from agent_harness.schemas import RunEvent
 from agent_harness.web.api import create_app
 from agent_harness.web.config import WebConfig
 from tests.helpers.models import configured_run
+
+
+def test_credit_budget_rejects_other_endpoint_and_reserves_missing_usage():
+    """核对 ECNU 凭据归属、缓存未知时的峰值估算和用量未知时的持久预留；全程不连接网络。"""
+    config = load_config(overrides={"limits": {"max_http_attempts_per_turn": 1}})
+    with pytest.raises(ValueError):
+        validate_billing_config(config)  # ECNU 响应的底层模型可叫 DeepSeek，但不能使用美元费率。
+    other = load_config(Path("evals/swe-pilot/deepseek.toml"))
+    with pytest.raises(ValueError):
+        validate_billing_config(other, credits=True)
+    budget = BatchBudget(Experiment(max_cost_credits=1000), {}, lambda: None, validate_billing_config(config, credits=True))
+    budget.authorize("one", 1, "execution")
+    budget.settle("one", 1, {"prompt_tokens": 100, "completion_tokens": 2, "total_tokens": 102}, "upstream-rotated")
+    assert budget.run_cost("one") == {"known_microcredits": 100 * 200 + 2 * 800, "reserved_microcredits": 0, "complete": True}
+    budget.authorize("two", 1, "execution")
+    assert budget.settle("two", 1, None, None) == "unknown_usage"
+    assert budget.run_cost("two")["reserved_microcredits"] == budget.tariff.reserve
+    assert budget.blocking_reason() == "unknown_usage"
+
+
+@pytest.mark.parametrize("model,rate", [("ecnu-plus", 20), ("ecnu-max", 60)])
+def test_ecnu_credit_report_uses_selected_model(tmp_path: Path, model: str, rate: int):
+    """用 tmp_path 中的两条开发题核对 model 的冻结费率、缓存用量和报告；rate 是每命中 token 的微积分。"""
+    config = load_config(overrides={"requested_model": model, "limits": {"max_http_attempts_per_turn": 1},
+        "memory": {"use": False, "capture": False}, "tools": ["read_file"]})
+    experiment = Experiment(groups=preset_groups(["off"]), max_cost_credits=1000)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """检查单次 request 的地址和模型，返回含 OpenAI 缓存细分的固定 SSE 用量。"""
+        assert str(request.url) == "https://chat.ecnu.edu.cn/open/api/v1/chat/completions"
+        assert json.loads(request.content)["model"] == model
+        upstream = "qwen3.8-flash" if model == "ecnu-plus" else "deepseek-flash"
+        frame = {"model": upstream, "choices": [{"index": 0, "delta": {"role": "assistant", "content": "结束"},
+            "finish_reason": "stop"}], "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12,
+            "prompt_tokens_details": {"cached_tokens": 4}}}
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text="data: " + json.dumps(frame) + "\n\ndata: [DONE]\n\n")
+
+    result = asyncio.run(evaluate(suite_file(tmp_path / "suite"), config, experiment, tmp_path / "runs",
+        tmp_path / "work", "fixture", transport=httpx.MockTransport(respond)))
+    budget = result["budget"]
+    assert result["provider"] == "custom-ecnu" and result["provider_name"] and result["model"] == model
+    assert result["state"] == "completed" and budget["reserved_microcredits"] == 0
+    assert budget["known_microcredits"] == 2 * rate * (4 + 6 * 10 + 2 * 40)
+    assert "known_usd_picos" not in budget
+    assert result["summary"]["groups"][0]["known_microcredits"] == budget["known_microcredits"]
+    assert "known_usd_picos" not in result["summary"]["groups"][0]
+    assert result["summary"]["groups"][0]["cache_hit_ratio"] == .4
+
+
+def test_eval_cli_default_and_provider_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """从 CLI 分别发起默认和自定义模型评测；用本地替身记录各自凭据，避免发送真实请求。"""
+    from agent_harness.cli import _eval, _parser
+    captures = []
+
+    async def capture(suite, config, experiment, runs, work, key, **options):
+        """只记录冻结选择及对应测试 key，返回 CLI 所需报告；不访问文件系统或远端。"""
+        assert not config.memory.use and not config.memory.capture and config.limits.max_http_attempts_per_turn == 1
+        if config.provider == "custom-other":
+            assert config.generation.request_fields() == {"thinking": {"type": "enabled"}, "reasoning_effort": "high"}
+        captures.append((config.provider, config.requested_model, key))
+        return {"id": "fixture", "state": "completed", "stop_reason": None, "summary": {}}
+
+    monkeypatch.setattr("agent_harness.evaluation.engine.evaluate", capture)
+    monkeypatch.setenv("CHATECNU_API_KEY", "campus-fixture")
+    monkeypatch.setenv("EVAL_FIXTURE_KEY", "other-fixture")
+    arguments = ["eval", "--suite", str(suite_file(tmp_path / "suite")), "--work-dir", str(tmp_path / "work")]
+    assert _eval(_parser().parse_args(arguments)) == 0
+    assert _eval(_parser().parse_args(arguments + ["--model", "ecnu-max"])) == 0
+    path = tmp_path / "other.toml"
+    path.write_text('[generation]\nthinking="enabled"\nreasoning_effort="high"\n'
+        '[custom_providers.custom-other]\nname="测试"\nbase_url="https://fixture.invalid/v1"\n'
+        'api_key_env="EVAL_FIXTURE_KEY"\ndefault_model="other"\nmodels=["other-two"]\n', encoding="utf-8")
+    assert _eval(_parser().parse_args(arguments + ["--config", str(path), "--provider", "custom-other", "--model", "other-two"])) == 0
+    assert captures == [("custom-ecnu", "ecnu-plus", "campus-fixture"), ("custom-ecnu", "ecnu-max", "campus-fixture"),
+        ("custom-other", "other-two", "other-fixture")]
 
 
 def suite_file(root: Path) -> Path:
@@ -147,6 +222,63 @@ def test_same_round_input_rejection_and_handoff_are_reported_independently():
     stopped = trial_input_evidence(events[:3])
     assert stopped["last_rejected_input_bytes"] == 65642 and stopped["handoff_checked_bytes"] == 66000
     assert stopped["handoff_input_bytes"] is None and stopped["execution_calls"] == 0
+
+
+@pytest.mark.parametrize(("phase", "execution", "reason", "answer", "expected"), [
+    ("deliver", "completed", "final_answer", "入口通过", "ready"),
+    ("deliver", "failed", "candidate_changed", "补丁变化", "invalid"),
+    ("deliver", "failed", "model_transport", None, "started"),
+    ("deliver", "completed", "final_answer", None, "started"),
+    ("blocked", "limit_exceeded", "max_tool_calls", "缺少验证", "partial"),
+    ("blocked", "limit_exceeded", "no_progress", "无法定位", "partial"),
+    ("blocked", "limit_exceeded", "handoff_tools_disabled", None, "invalid"),
+    ("blocked", "completed", "final_answer", "已完成", "started"),
+])
+def test_repository_read_only_handoff_evidence(phase, execution, reason, answer, expected):
+    """用阶段 phase、执行终态 execution、原因 reason 与答复 answer 核对收尾 expected，拒绝仅凭进度判完成。"""
+    identifier = uuid4()
+    items = [
+        ("agent_progress", {"phase": phase, "reason": "verified" if phase == "deliver" else "tool_reserve",
+                            "entry_status": "verified" if phase == "deliver" else "unverified"}),
+        ("context_checked", {"phase": "handoff", "purpose": "execution", "model_turn": 18,
+                             "allowed": True, "input_bytes": 2398}),
+        ("model_request_started", {"model_turn": 18, "input_check_seq": 2, "purpose": "execution"}),
+        ("run_finished", {"result": {"model_turns": 18, "execution_status": execution, "stop_reason": reason,
+                                     "final_answer": answer}}),
+    ]
+    events = [RunEvent(run_id=identifier, seq=i, elapsed_ms=i, type=kind, payload=payload)
+              for i, (kind, payload) in enumerate(items, 1)]
+    evidence = trial_input_evidence(events)
+    assert evidence["handoff_status"] == expected
+    assert evidence["handoff_trigger"] is None and evidence["handoff_input_bytes"] == 2398
+    assert trial_input_evidence(events[:2])["handoff_status"] == "not_triggered"
+    assert trial_input_evidence(events[:3])["handoff_status"] == "started"
+    events[3].payload["result"]["model_turns"] += 1
+    assert trial_input_evidence(events)["handoff_status"] == "started"
+    events[2].payload["input_check_seq"] = 999
+    assert trial_input_evidence(events)["handoff_status"] == "not_triggered"
+    events[2].payload["input_check_seq"] = 2
+    events[1].payload["allowed"] = False
+    assert trial_input_evidence(events)["handoff_status"] == "not_triggered"
+
+
+def test_explicit_handoff_outranks_progress():
+    """存在显式根交接时保留其部分答复状态，不能根据同轮进度与终态推断为交接成功。"""
+    identifier = uuid4()
+    items = [
+        ("agent_progress", {"phase": "deliver", "reason": "verified", "entry_status": "verified"}),
+        ("budget_handoff_started", {"mode": "root", "trigger": "last_model_turn"}),
+        ("context_checked", {"phase": "handoff", "purpose": "execution", "model_turn": 18,
+                             "allowed": True, "input_bytes": 1200}),
+        ("model_request_started", {"model_turn": 18, "input_check_seq": 3, "purpose": "execution"}),
+        ("budget_handoff_finished", {"mode": "root", "status": "partial"}),
+        ("run_finished", {"result": {"model_turns": 18, "execution_status": "completed",
+                                     "stop_reason": "final_answer", "final_answer": "部分答复"}}),
+    ]
+    events = [RunEvent(run_id=identifier, seq=i, elapsed_ms=i, type=kind, payload=payload)
+              for i, (kind, payload) in enumerate(items, 1)]
+    result = trial_input_evidence(events)
+    assert result["handoff_status"] == "partial" and result["handoff_trigger"] == "last_model_turn"
 
 
 def test_verified_handoff_only_changes_the_rejection_trigger():

@@ -2,6 +2,7 @@
 
 import codecs
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -17,6 +18,11 @@ from agent_harness.execution.processes import native_io_path
 
 
 _REFERENCE = re.compile(r"^ctx:([a-f0-9-]{36}):([a-f0-9]{64})$")
+
+
+def encode(value: object) -> str:
+    """把可 JSON 序列化的 value 编码为键序固定的文本，供归档和校验使用；非法值抛出异常。"""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False)
 
 
 # 参数只允许内容引用，不接受磁盘路径；分页单位为字节。
@@ -137,7 +143,13 @@ class ContextArchive:
                     try:
                         if source is None or not source.interrupted or not history.events or history.events[-1].seq != source.last_seq:
                             break
-                        if payload_digest(history_messages(history, allow_interrupted=True)) != source.messages_sha256:
+                        # 崩溃接续可能已核验暂存写入或补齐跳过回执，必须与建立历史来源时使用同一份结果。
+                        crash = child_manifest.crash_resume
+                        if crash is not None and str(crash.source_run_id) != identifier:
+                            break
+                        messages = history_messages(history, allow_interrupted=True,
+                                                    recovered=crash.tool_results if crash else None)
+                        if payload_digest(messages) != source.messages_sha256:
                             break
                     except SessionError:
                         break

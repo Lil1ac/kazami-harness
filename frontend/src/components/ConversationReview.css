@@ -1,0 +1,163 @@
+/* 对话内只保留一份操作面板。标题和页脚固定位置，长证据在中间独立阅读。 */
+.conversation-review {
+  --review-gutter: clamp(14px, 2vw, 22px);
+  position: relative;
+  min-width: 0;
+  margin-block: 16px 6px;
+  border: 1px solid var(--strong-line);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  overflow: clip;
+}
+.conversation-review .permission-panel,
+.conversation-review .planning-panel,
+.conversation-review .planning-question {
+  margin: 0;
+}
+.conversation-review .permission-request,
+.conversation-review .planning-question {
+  border: 0;
+  border-radius: 0;
+}
+.conversation-review .permission-reading {
+  padding: 14px var(--review-gutter);
+  max-height: clamp(152px, 40dvh, 440px);
+}
+.conversation-review .permission-reading:focus-visible,
+.conversation-review .plan-reading:focus-visible {
+  outline-offset: -2px;
+}
+.conversation-review .review-expand.ant-btn {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 30px;
+  height: 30px;
+  color: var(--muted);
+  z-index: 1;
+}
+.review-placeholder {
+  display: block;
+  padding: 18px var(--review-gutter);
+  color: var(--muted);
+}
+.conversation-review .review-heading,
+.decision-document .review-heading {
+  min-height: 54px;
+  padding-block: 10px;
+}
+.conversation-review .review-heading {
+  padding-inline: var(--review-gutter) 54px;
+}
+:is(.conversation-review, .decision-document) .review-heading-title {
+  font-size: 15px;
+  gap: 10px;
+}
+:is(.conversation-review, .decision-document) .review-heading-title > .anticon {
+  padding: 7px;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  font-size: 16px;
+}
+:is(.conversation-review, .decision-document) .review-status {
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+:is(.permission-request[data-waiting='true'], .is-plan-review, .planning-question) .review-status {
+  color: var(--warning);
+}
+:is(.permission-request[data-waiting='true'], .is-plan-review, .planning-question) .review-status::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+  border-radius: 50%;
+}
+:is(.conversation-review, .decision-document) .review-footer {
+  background: color-mix(in srgb, var(--raised) 55%, var(--surface));
+  padding: 12px var(--review-gutter, 20px);
+}
+:is(.conversation-review, .decision-document) :is(.review-footer, .plan-buttons) .ant-btn {
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.conversation-review .plan-reading {
+  padding: 2px var(--review-gutter) 18px;
+  max-height: clamp(145px, 35dvh, 410px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+/* 滚动区未到底时保留淡出边缘，避免在无常驻滚动条的平台误以为正文结束。 */
+.conversation-review :is(.plan-reading, .permission-reading) {
+  background:
+    linear-gradient(var(--surface), var(--surface)) center bottom / 100% 28px no-repeat local,
+    linear-gradient(transparent, var(--line)) center bottom / 100% 12px no-repeat scroll;
+}
+.conversation-review .plan-card > .review-heading {
+  margin-bottom: 14px;
+}
+.conversation-review :is(.plan-title, .plan-overview, .plan-history, .plan-current) {
+  margin-inline: var(--review-gutter);
+}
+.conversation-review .plan-history {
+  margin-block: 0;
+  padding-block: 6px;
+}
+.conversation-review .plan-title {
+  font-size: 18px;
+  margin-bottom: 4px;
+}
+.conversation-review .plan-overview {
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.conversation-review .plan-section + .plan-section {
+  margin-top: 18px;
+}
+.conversation-review .plan-section h4 { margin-bottom: 6px; }
+.conversation-review .plan-content .plan-step { padding-bottom: 12px; }
+.conversation-review .plan-workspace { margin-top: 12px; }
+.conversation-review .planning-question {
+  padding: 0 var(--review-gutter) 16px;
+}
+.conversation-review .planning-question .review-heading {
+  margin-inline: calc(-1 * var(--review-gutter));
+}
+.decision-drawer .ant-drawer-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface);
+}
+.decision-feedback {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  padding: 10px 16px;
+  color: var(--muted);
+  font-size: 13px;
+  border-block-start: 1px solid var(--line);
+}
+.decision-document {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 clamp(14px, 3vw, 24px) 16px;
+}
+@media (max-width: 600px) {
+  .conversation-review .review-heading {
+    gap: 6px;
+    align-items: center;
+  }
+  .conversation-review .plan-title { font-size: 16px; }
+  .conversation-review .plan-overview { gap: 4px 10px; }
+  .conversation-review .plan-reading { max-height: 32dvh; }
+  .conversation-review .review-heading-title { gap: 6px; font-size: 14px; }
+  .conversation-review .review-status { font-size: 11px; }
+}

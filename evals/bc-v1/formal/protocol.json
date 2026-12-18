@@ -1,0 +1,55 @@
+{
+  "arms": [
+    "H0",
+    "C"
+  ],
+  "base": "8f16aa1b5169ebc43f3ac344175a171e0a698cb417d32ec520018f9b3e598a6f",
+  "cases": {
+    "formal": [
+      "astropy__astropy-7671",
+      "django__django-16595",
+      "scikit-learn__scikit-learn-25973",
+      "pydata__xarray-7233",
+      "sympy__sympy-22080",
+      "sphinx-doc__sphinx-7757",
+      "matplotlib__matplotlib-24177",
+      "pytest-dev__pytest-10051",
+      "django__django-11820",
+      "scikit-learn__scikit-learn-14894",
+      "sympy__sympy-12096",
+      "sphinx-doc__sphinx-9367"
+    ]
+  },
+  "context_limit_bytes": 262144,
+  "context_policy": "hybrid_budgeted",
+  "endpoint": "https://chat.ecnu.edu.cn/open/api/v1/chat/completions",
+  "generation_defaults": "provider",
+  "hypotheses": "6815ee04f80e3fc8452a074654b29f06fd47f72cf78a16036486d727b4659741",
+  "jobs": 2,
+  "limits": {
+    "command_timeout_seconds": 30,
+    "max_http_attempts_per_turn": 1,
+    "max_model_turns": 60,
+    "max_tool_calls": 40,
+    "model_max_output_tokens": 4096,
+    "model_turn_timeout_seconds": 120,
+    "run_timeout_seconds": 1200
+  },
+  "max_calls": 1440,
+  "max_trials": 24,
+  "model": "ecnu-plus",
+  "packages": {
+    "fastapi": "0.148.0",
+    "httpx": "0.28.1",
+    "mini-swe-agent": "2.4.6",
+    "pydantic": "2.14.1"
+  },
+  "phase": "formal",
+  "phases": {
+    "formal": 24
+  },
+  "previous": "1cf24ed3686e8d57f90f9e3201b94607d0e93321fd385ab9a481cef22739b5b0",
+  "python": "3.12.1 (tags/v3.12.1:2305ca5, Dec  7 2023, 22:03:25) [MSC v.1937 64 bit (AMD64)]",
+  "seed": 20261213,
+  "study": "bc-v1"
+}

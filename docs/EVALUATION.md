@@ -1,8 +1,86 @@
 # 可复现 Agent 评测
 
+新版评测从[版本对照](VERSION_EVALUATION.md)进入。每个批次按自己的协议核对源码、镜像和题单。解读成绩时请分别查看离线预检、开发校准与正式首试。下文带日期的记录沿用当时的策略和预算。
+
+工单回放从工作台的「评测 → 工单回放」进入，命令行入口为 `harness replay`。见[工单回放与审阅研究](ISSUE_EVALUATION.md)。以下保留上下文、记忆与仓库基准的独立实验协议。
+
 仓库提供题集、评分器、运行配置和汇总结论。下文指向 `output/`、`.runtime/` 的证据链接用于在原评测机上回看，原始会话、工作树和账本保存在本机。运行普通自建题预检可直接使用仓库内的 `evals/context-v1/`。
 
+## 发起新的模型对照
+
+在启动终端配置环境变量 `CHATECNU_API_KEY`，新评测默认使用 `ecnu-plus`。以下命令对开发集执行零模型预检。去掉 `--preflight` 即按同一设置执行，报告记录本次固定的模型和实际响应用量。
+
+```powershell
+.venv/Scripts/harness.exe eval --suite evals/context-v1/suite.json --work-dir .runtime/ecnu-eval/work --runs-dir .runtime/ecnu-eval/runs --preflight
+```
+
+可加 `--model ecnu-max` 切换模型，或用 `--config <运行配置.toml> --provider <登记服务商> --model <模型ID>` 选择其他连接。评测 TOML 中显式声明的思考和采样选项属于实验协议，选用的模型须支持这些值。外部 mini 基线与 Harness 各组使用同一份冻结配置。新仓库多组对照使用 `harness eval --groups A B C`，另提供仓库题要求的 `--swe-python` 与预检回执。下文日期章节中的 DeepSeek 配置、美元账本和三阶段 Campaign 用于回看或复现原研究。
+
+上下文对照可用 `--max-cost-credits 1000` 指定 ECNU 峰时 credits 上限，适用于官方 `ecnu-plus` 和 `ecnu-max`。每轮按模型完整输入窗口及配置输出上限预留，服务返回用量后释放差额。若网关省略缓存细分，预估把输入全算为未命中。账本使用整数百万分之一 credit。报告提供峰时上界估算，实际扣减以平台账户为准。省略金额上限时控制调用数、token 和运行时间，其他服务商也可按此方式评测。[ECNU 配额与计价](https://developer.ecnu.edu.cn/vitepress/llm/limit.html)
+
 复现多目录长期记忆专项时，先将以下固定版本的上游源码解包到 `evals/memory-repository-20261117/sources/`，使每个目标目录直接包含项目文件。可从 [Pydantic Settings v2.16.3](https://github.com/pydantic/pydantic-settings/tree/v2.16.3) 取得 `config/pydantic-settings-2.16.3/`，从 [Marshmallow 固定提交](https://github.com/marshmallow-code/marshmallow/tree/c7b559a1fa3aba57ca6dba0ab336841c5038a782) 取得 `importer/`，从 [Jinja 3.1.6](https://github.com/pallets/jinja/tree/3.1.6) 取得 `reporting/`。
+
+## 仓库修复怎样复现、对照和交付
+
+仓库题使用 AgentHarness 执行、启用了 `run_command` 且未选用专门的公开自测模式时，宿主会提供以下三个操作。它们由[仓库执行器](../src/agent_harness/evaluation/repository.py)识别，普通终端没有这些命令。示例给出工具的 `argv`，工作目录 `cwd` 为 `.`，路径都相对仓库根目录。示例中的模块和测试名需按实际仓库替换。
+
+### 1. 先在干净基线上确认用户能观察到的缺陷
+
+用 `write_file` 写入 `harness-repro.py`。脚本须是非空普通文件，最多 64 KiB。用例应经过问题描述里的入口，例如通过应用测试客户端访问实际页面，或在子进程执行实际命令。保留异常堆栈，避免把导入失败误当作缺陷复现。
+
+下面是一个检查公开函数返回值的用例。每个观察项只包含 `actual` 和 `expected`。脚本可打印其他日志，但必须恰好输出一行以 `HARNESS_OBSERVATIONS ` 开头的 JSON 观察记录。
+
+~~~python
+import json
+from example import normalize
+
+# 从真实入口取得实际值，期望值来自用户描述的行为。
+checks = {"去除首尾空格": {"actual": normalize("  x  "), "expected": "x"}}
+print("HARNESS_OBSERVATIONS", json.dumps(checks, ensure_ascii=False))
+raise SystemExit(int(any(item["actual"] != item["expected"] for item in checks.values())))
+~~~
+
+用 `["harness-reproduce", "harness-repro.py"]` 登记并冻结脚本。省略路径时使用同一默认文件。修改脚本后须重新登记。
+
+| 基线回执 | 含义与下一步 |
+| --- | --- |
+| `failed` | 至少一项与预期不同，脚本退出 1。若要求核对真实入口，还须确认观察器记录到该入口。 |
+| `passed` | 所有项都符合预期，脚本退出 0。原始基线已通过，应核对触发条件。 |
+| `error` | 缺少有效观察、退出码矛盾、命令超时等。查看 `reason` 和 `next_action` 后修正脚本或环境。 |
+
+例如，脚本只打印“测试通过”并退出 0，会得到 `observation_count`。缺陷是否复现应看 `data.baseline` 与入口记录。工具调用本身的 `ok` 只表示这一步是否按协议执行成功。
+
+### 2. 遇到公开测试失败时核对基线
+
+有源码改动后，可选一个仓库原有的公开测试。下面两种运行器任选其一，Django 标签仅适用于 `django/django` 仓库。
+
+~~~json
+["harness-compare", "pytest", "tests/test_example.py::test_normalize", "example.py"]
+~~~
+
+~~~json
+["harness-compare", "django", "app.tests.ExampleTests.test_normalize", "django/example.py"]
+~~~
+
+测试名之后列出本次拟验证的源码文件，可有多个。只有已经选定交付文件且补丁仍匹配时才能省略文件清单。对照操作不改变交付范围。宿主在干净基线与应用该补丁的干净副本中分别运行同一个测试，两次共用本次命令时限。测试文件必须在基线中存在且未经候选修改。不能指定整个目录、额外 shell 参数、隐藏测试或参考补丁。
+
+| `data.comparison.status` | 基线 → 候选 | 判断 |
+| --- | --- | --- |
+| `passed` | 通过 → 通过 | 此项保持通过。 |
+| `fixed` | 失败 → 通过 | 此项已修复。 |
+| `preexisting` | 失败 → 相同失败 | 文件位置、异常类型和断言消息摘要都相同。仍需判断该失败是否属于用户要修复的问题。 |
+| `regression` | 通过 → 失败 | 出现新增失败，应检查改动。 |
+| `inconclusive` | 无法判定 | 例如超时、跳过、执行数量不符或失败签名变化。保留风险并检查日志。 |
+
+`regression` 和 `inconclusive` 会阻止该补丁自动收尾。同一补丁另一个通过的公开测试无法消除这项风险。具体识别规则见[公开测试对照](../src/agent_harness/evaluation/public_comparison.py)。
+
+### 3. 只交付所选文件，核对同一用户入口
+
+用 `["harness-deliver", "example.py"]` 选择实际有差异的文件。复现脚本不能列入清单。宿主记录已选与省略文件，在干净环境应用所选补丁，重跑冻结脚本。观察项、期望值和要求核对的入口必须匹配，候选满足预期才有 `verified` 回执。若提示覆盖不足，应核对其他适用的用户路径。
+
+仓库任务按工具调用数采样差异，也在写入、预算趋紧等时机复查。使用一半额度仍未发现源码候选时，会要求提出可验证的操作。进入最后四分之一且持续停滞时会收窄范围。多次提醒后依旧没有候选和新证据，可以用 `no_progress` 停止，保留已有产物。普通任务的提示和整批超限规则见[进度与预算](LONG_RUNNING.md#执行进度和剩余预算)。
+
+入口已复验、所选补丁指纹匹配且无待核对风险时，宿主进入只读答复。答复返回后重新核对指纹，期间发生变化会得到 `candidate_changed`。入口问题经提示仍未解决时，重复声明完成不能使试次成功。独立评分另在隔离环境进行。报告中的补丁测试通过、执行正常结束、入口复验各有独立证据。模型端的建连重试另按[模型请求计数](MODELS.md#模型轮次和额外建连)记录。
 
 ## 2026-11-18 仓库入口复现与交付
 
@@ -857,7 +935,7 @@ A组原生轨迹可在浏览器及桌面端只读查看/下载；B/C链接普通
 
 本轮使用 SWE-bench Verified 的固定 500 题快照。按历史暴露排除 108 题，从余下 392 题按仓库和难度抽出 20 题。题单、题目记录的 SHA-256、交替先手顺序和评判标准在开发前冻结。四道已知开发题单独统计。[冻结协议](../evals/repository-comparison/protocol.json)
 
-仓库工具每八个工具批次使用送评时的 Git 基线采集差异路径。空差异、只有复现或构建文件、已有候选源码会产生不同的下一步提示。运行时会在请求即将耗尽且已有通过复验的候选时提示交付。页面用例记录实际请求路径、路由和状态。明确的命令与公开方法调用记录对应入口；其他用例按 Agent 选择的业务断言显示。页面只验证一种显示状态时，收尾会提示核对其他适用路径。所有提示均可在运行事件与试次回执中查看。
+该历史批次每八个工具批次使用送评时的 Git 基线采集差异路径。空差异、只有复现或构建文件、已有候选源码会产生不同的下一步提示。运行时会在请求即将耗尽且已有通过复验的候选时提示交付。页面用例记录实际请求路径、路由和状态。明确的命令与公开方法调用记录对应入口；其他用例按 Agent 选择的业务断言显示。页面只验证一种显示状态时，收尾会提示核对其他适用路径。所有提示均可在运行事件与试次回执中查看。
 
 每组每题限 60 次模型请求、20 分钟 Agent 执行时间和 1 美元，开发与正式试次合计上限 10 美元。镜像准备和独立评分分别计时。每次尝试的补丁交给 SWE-bench 4.1.0 评分器，分别报告官方通过和正常完成且通过评分的题数。只有在 20 个有效配对中，AgentHarness 至少多通过一题才达到目标。计价使用请求回执和峰时费率，未知用量保留预留。[逐题结果与账本](../output/repository-comparison-20261118/对照结果.md)
 

@@ -31,7 +31,14 @@ const labels: Record<IntegrationView['status'], string> = {
 }; // 只展示实际采纳阶段，测试结果单独展示。
 
 /** 展示runId成果采纳；parentRunId核验子归属，siblings可组成联合候选；sourceTest不代替候选检查。 */
-export function IntegrationPanel({ runId, sourceTest, parentRunId, siblings = [] }: { runId: string; sourceTest: string; parentRunId?: string; siblings?: { run_id: string; title: string }[] }) {
+export function IntegrationPanel({ runId, sourceTest, parentRunId, siblings = [], issueBlocked = false }: {
+  runId: string; // 来源成果运行编号。
+  sourceTest: string; // 当前来源回归检查状态。
+  parentRunId?: string; // 子成果的父运行编号。
+  siblings?: { run_id: string; title: string }[]; // 同次可以一起采纳的关联成果。
+  issueBlocked?: boolean; // 未批准工单仅可查看历史、处理已发生的写回。
+}) {
+  const [modal, dialogHost] = Modal.useModal(); // 确认框继承本页的主题和中文环境，离开面板时一起卸载。
   const headingId = useId(); // 父成果和子成果可同时展示，标题关联保持唯一。
   const [includeSiblings, setIncludeSiblings] = useState(true); // 完整功能默认合并其余已完成子成果，再统一检查。
   const sourceIds = includeSiblings ? siblings.map((item) => item.run_id) : []; // 用户选择的同父成果，不包含当前主来源。
@@ -48,6 +55,7 @@ export function IntegrationPanel({ runId, sourceTest, parentRunId, siblings = []
   const targets = useQuery({
     queryKey: ['integration-targets', runId, parentRunId],
     queryFn: /* 只读取同仓库登记目标。 */ () => getIntegrationTargets(runId, parentRunId),
+    enabled: !issueBlocked,
     retry: false,
   });
   const history = useQuery({
@@ -133,6 +141,7 @@ export function IntegrationPanel({ runId, sourceTest, parentRunId, siblings = []
     .at(-1);
   const canApply =
     current?.status === 'ready' &&
+    (!issueBlocked || current.kind === 'undo') &&
     !busy &&
     (current.kind === 'undo' ||
       !current.test_config?.argv.length ||
@@ -143,6 +152,7 @@ export function IntegrationPanel({ runId, sourceTest, parentRunId, siblings = []
     current?.source_test?.status || (current?.run_id === runId ? sourceTest : 'unknown'); // 历史记录使用其自己的来源证据。
   return (
     <section className="integration-panel" aria-labelledby={headingId}>
+      {dialogHost}
       <div className="section-heading">
         <h3 id={headingId}>成果采纳</h3>
         {history.data && (
@@ -166,7 +176,7 @@ export function IntegrationPanel({ runId, sourceTest, parentRunId, siblings = []
       )}
       {current?.last_job?.error && <Alert type="warning" title={current.last_job.error} />}
       {siblings.length > 0 && <Checkbox disabled={busy} checked={includeSiblings} onChange={/* 仅改变准备草稿，不执行集成。 */ (event) => setIncludeSiblings(event.target.checked)}>同时集成：{siblings.map((item) => item.title).join('、')}</Checkbox>}
-      <div className="integration-toolbar">
+      {issueBlocked ? <p className="muted">请在最新轮批准工单候选后再准备采纳。</p> : <div className="integration-toolbar">
         <Select
           aria-label="采纳目标"
           placeholder="选择目标工作区"
@@ -186,7 +196,7 @@ export function IntegrationPanel({ runId, sourceTest, parentRunId, siblings = []
         >
           准备集成预览
         </Button>
-      </div>
+      </div>}
       {Boolean(records.length) && (
         <Select
           aria-label="采纳历史"
@@ -460,7 +470,7 @@ export function IntegrationPanel({ runId, sourceTest, parentRunId, siblings = []
                   danger
                   onClick={
                     /* 放弃需先确认保留部分现场的后果。 */ () =>
-                      Modal.confirm({
+                      modal.confirm({
                         title: '核对后放弃原操作？',
                         content: '保留当前文件和备份，不回滚、不重放；剩余变化须重新准备并确认。',
                         onOk: /* 解除旧操作，不重放或回滚。 */ () =>
@@ -499,7 +509,8 @@ export function IntegrationPanel({ runId, sourceTest, parentRunId, siblings = []
             }
             open={confirm}
             onCancel={/* 取消确认不发送请求。 */ () => setConfirm(false)}
-            onOk={/* 明确确认才批准本次固定写回。 */ () => action.mutate({ action: 'apply' })}
+            okButtonProps={{ disabled: !canApply }}
+            onOk={/* 确认期间若批准失效，不能提交写回。 */ () => { if (canApply) action.mutate({ action: 'apply' }); }}
             confirmLoading={action.isPending}
             okText="确认写回"
             cancelText="继续审阅"

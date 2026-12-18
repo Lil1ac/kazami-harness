@@ -6,7 +6,9 @@ import threading
 
 from pydantic import Field, ValidationError, field_validator
 
+from agent_harness.composition import check_tools
 from agent_harness.config import ConfigurationError
+from agent_harness.kernel import CompositionError
 from agent_harness.schemas import DataModel, ModelSelection, RunConfig, RunLimits, ToolName
 from agent_harness.model_selection import CustomProvider, ModelId, ModelProvider, ModelRole
 
@@ -38,12 +40,19 @@ class DesktopRunSettings(DataModel):
     tools: list[ToolName] = Field(min_length=1)  # 用户明确允许的基础工具集合。
     limits: DesktopBudget  # 与前端设置页一致的总体预算。
 
-    def apply(self, base: RunConfig) -> RunConfig:
-        """把公开设置合入 base 并完整校验，返回新配置；不改变活动任务的快照。"""
+    def apply(self, base: RunConfig, providers: dict[ModelProvider, CustomProvider] | None = None) -> RunConfig:
+        """合并 base 与保存的选择并一次性校验，返回新配置。providers 可补充或覆盖启动目录，None 沿用 base。"""
         raw = base.model_dump()
+        if providers is not None:
+            raw["custom_providers"].update(providers)
         raw.update(self.model_dump(exclude={"limits"}))
         raw["limits"] = RunLimits.model_validate({**raw["limits"], **self.limits.model_dump()})
-        return RunConfig.model_validate(raw)
+        config = RunConfig.model_validate(raw).inherit_generation(base)
+        try:
+            check_tools(config)
+        except CompositionError as error:
+            raise ConfigurationError(str(error)) from None
+        return config
 
 
 class DesktopPreferences(DataModel):
@@ -52,6 +61,23 @@ class DesktopPreferences(DataModel):
     config: DesktopRunSettings | None = None  # None 使用宿主 TOML 默认。
     custom_providers: dict[ModelProvider, CustomProvider] = Field(default_factory=dict, max_length=16)  # 本机登记定义，不包含密钥。
     downloads_directory: Path = Field(default_factory=default_download_directory)  # 用户下载目标目录。
+
+    def run_config(self, base: RunConfig) -> RunConfig:
+        """将本机登记的服务商和用户最后保存的选择一起恢复到 base，返回供新任务使用的配置。"""
+        if self.config is not None:
+            return self.config.apply(base, self.custom_providers)
+        raw = base.model_dump()
+        raw["custom_providers"].update(self.custom_providers)
+        edited = self.custom_providers.get(base.provider)
+        if edited is not None and (not edited.enabled or not edited.supports_chat(base.requested_model)
+                                   or base.requested_model == base.custom_providers[base.provider].default_model):
+            raw.update(provider=base.provider if edited.enabled else None, requested_model=None)
+        # 本地目录可以停用原 TOML 中的角色模型；已失效的覆盖应恢复为跟随主模型。
+        raw["role_models"] = {role: selection for role, selection in base.role_models.items()
+                              if selection.provider not in self.custom_providers
+                              or (self.custom_providers[selection.provider].enabled
+                                  and self.custom_providers[selection.provider].supports_chat(selection.requested_model))}
+        return RunConfig.model_validate(raw).inherit_generation(base)
 
     @field_validator("downloads_directory")
     @classmethod

@@ -1,14 +1,24 @@
 """测试工作流：通过统一作业接纳入口建立 Run，再把真实 RunView 交给领域断言。"""
 
+import asyncio
 from uuid import uuid4
 import httpx
+
+
+async def issue_started(client, job: dict) -> dict:
+    """对已接纳的工单 job 通过 client 观察后台准备，返回第一份已启动或终止的作业。60 秒超时直接暴露失败。"""
+    async with asyncio.timeout(60):
+        while job.get("issue_id") and job["status"] in {"queued", "preparing"}:
+            await asyncio.sleep(.05)
+            job = (await client.get("/api/jobs/" + job["id"])).raise_for_status().json()
+    return job
 
 
 async def _view(client, response):
     """将接纳 response 关联到真实运行视图；未建立 Run 时保留作业响应及错误，返回 HTTP 响应。"""
     if response.status_code != 202:
         return response
-    job = response.json()
+    job = await issue_started(client, response.json())
     if job["status"] == "needs_review" or (job["status"] == "failed" and job.get("error_code")):
         return httpx.Response(job.get("error_status", 409), json={"error": {"code": job.get("error_code", "job_needs_review"), "message": job["error"]}}, request=response.request)
     if job["status"] in {"queued", "preparing"}:

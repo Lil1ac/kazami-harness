@@ -1,0 +1,232 @@
+/* 托管账号、拉取预览与检查记录共享布局，当前目标和提交始终可核对。 */
+.fg {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.fg h2,
+.fg p {
+  margin: 0;
+}
+.fg > label:not(.ant-checkbox-wrapper),
+.fg-row > label:not(.ant-checkbox-wrapper) {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  align-content: start;
+  font-weight: 500;
+}
+.fg-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.fg-row > label:not(.ant-checkbox-wrapper),
+.fg-row > .ant-input,
+.fg-row > .ant-input-affix-wrapper,
+.fg-row > .ant-select {
+  flex: 1 1 155px;
+  min-width: 0;
+}
+.fg-row > .ant-select {
+  max-width: min(360px, 100%);
+}
+.fg-row > code,
+.fg-publication-target {
+  padding: 7px 12px;
+  font-family: var(--code);
+  border-radius: 8px;
+  background: var(--code-bg);
+}
+.fg-publication-target { padding: 12px 14px; font-size: 13px; }
+.fg-publication, .fg-research { margin-top: 18px; }
+.fg-research > textarea { padding: 12px; line-height: 1.7; }
+.fg-research-actions { justify-content: space-between; }
+.fg-hits {
+  display: grid;
+  max-height: 38vh;
+  overflow: auto;
+  background: var(--raised);
+  border-radius: 10px;
+}
+.fg-hits:empty { display: none; }
+.fg-hits code { padding: 9px 12px; }
+.fg-hits code + code { border-top: 1px solid var(--line); }
+.fg summary,
+.fg-inbox summary {
+  cursor: pointer;
+  font-weight: 550;
+  padding-block: 6px;
+}
+.fg small,
+.fg time {
+  color: var(--muted);
+  font-size: 12px;
+  display: block;
+  line-height: 1.6;
+}
+.fg-scope {
+  padding: 14px 16px;
+  background: var(--raised);
+  border-radius: 12px;
+}
+.fg-scope .fg-budgets > label:not(.ant-checkbox-wrapper) { flex: 1 1 94px; }
+.fg-budgets .ant-input-number, .fg-scope .ant-select { width: 100%; }
+.fg.fg-pending { gap: 8px; justify-content: stretch; }
+.fg-inbox[open] { max-height: 55dvh; overflow: auto; overscroll-behavior: contain; }
+.fg-line {
+  justify-content: space-between;
+  padding-block: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.fg-section {
+  border-block-start: 1px solid var(--line);
+  padding-block-start: 16px;
+  margin-block-start: 14px;
+}
+.ib > #forge-delivery {
+  padding: 20px;
+  margin-block: 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-panel);
+  background: var(--surface);
+}
+.ib-layout #forge-delivery { margin: 0; padding: 0; border: none; }
+#forge-delivery { scroll-margin-top: 16px; }
+#forge-delivery:target { outline: 2px solid var(--accent); outline-offset: 5px; }
+details.fg[open] > :not(summary) {
+  margin-top: 12px;
+}
+.fg-record {
+  border-top: 1px solid var(--line);
+}
+.fg-record summary {
+  font-size: 13px;
+  line-height: 1.7;
+}
+.fg-record pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 260px;
+  overflow: auto;
+}
+.fg-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin: 0 8px 0 4px;
+  background: var(--muted);
+  border-radius: 50%;
+}
+.fg-dot.success { background: var(--success); }
+.fg-dot.failure,
+.fg-dot.error {
+  background: var(--danger);
+}
+.fg-dot.in_progress,
+.fg-dot.pending {
+  background: var(--warning);
+}
+.fg-intake {
+  margin: -10px 0 14px;
+  gap: 6px;
+}
+.fg-intake:empty { display: none; }
+.fg-intake .ant-btn { font-size: 13px; color: var(--muted); padding-inline: 9px; }
+.fg-inbox {
+  margin-inline-start: auto;
+  font-size: 13px;
+}
+.fg-inbox summary { color: var(--warning); }
+.fg-inbox[open] {
+  flex-basis: 100%;
+}
+/* 保留全部服务端分组；窄屏按行换行，直接看到当前选择。 */
+.fg-tabs {
+  display: flex;
+  gap: 0 clamp(12px, 2.2cqi, 24px);
+  flex-wrap: wrap;
+  padding: 0 var(--ib-inset);
+  border-bottom: 1px solid var(--line);
+}
+.fg-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  padding: 16px 0 14px;
+  margin-bottom: -1px;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+}
+.fg-tabs button span {
+  min-width: 21px;
+  padding-inline: 5px;
+  background: var(--raised);
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 21px;
+  font-variant-numeric: tabular-nums;
+}
+.fg-tabs button:hover { color: var(--accent); }
+.fg-tabs button[aria-pressed='true'] span { background: var(--accent-soft); }
+.fg-tabs button[aria-pressed='true'] {
+  color: var(--accent);
+  border-color: currentColor;
+  font-weight: 600;
+}
+.fg-tabs button:focus-visible,
+.fg summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.fg-list-footer {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px var(--ib-inset);
+  border-top: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  color: var(--muted);
+}
+.fg-list-stage {
+  font-size: 13px;
+}
+/* 导入窗口按可用面板宽度切换布局。 */
+@container (max-width: 750px) {
+  .fg-tabs { gap: 4px 6px; padding-block: 10px; }
+  .fg-tabs button {
+    font-size: 13px;
+    border: none;
+    padding: 6px;
+    border-radius: 8px;
+  }
+  .fg-tabs button[aria-pressed='true'] { background: var(--accent-soft); }
+  .fg-tabs button[aria-pressed='true'] span { background: var(--surface); }
+}
+@media (max-width: 660px) {
+  .fg-row > .ant-select {
+    max-width: 100%;
+  }
+}
+.fg-resume {
+  width: min(460px, 65vw);
+  overflow-wrap: anywhere;
+}
+.fg-resume pre {
+  white-space: pre-wrap;
+  max-height: 35vh;
+  overflow: auto;
+}

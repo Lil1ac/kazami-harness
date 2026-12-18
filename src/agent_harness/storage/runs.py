@@ -64,6 +64,8 @@ class RunStore:
     @classmethod
     def create(cls, root: Path, manifest: RunManifest) -> "RunStore":
         """新建 UUID 运行目录，保存清单并提交首条 run_created 事件。"""
+        from agent_harness.composition import freeze_manifest, resolve
+        manifest = freeze_manifest(manifest, resolve(manifest.config))
         try:
             root = root.resolve()
             root.mkdir(parents=True, exist_ok=True)

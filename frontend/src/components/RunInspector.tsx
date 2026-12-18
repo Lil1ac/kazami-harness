@@ -1,10 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
 import { useLayoutEffect, useRef } from 'react';
 import { Alert, Button, Segmented, Skeleton, Tabs } from 'antd';
+import { CodeOutlined, FileDoneOutlined, FolderOpenOutlined, OrderedListOutlined, RadarChartOutlined } from '@ant-design/icons';
 import { getRun, getRuntime, errorMessage } from '../api';
-import { duration, modelFailureLabel, phaseLabel } from '../format';
+import { duration, executionFailureLabel, phaseLabel } from '../format';
 import { modelLabel } from '../modelSelection';
-import { checkAttempts, checkReason, lastFailedCommand, usesProjectChecks } from '../runOutput';
+import { checkAttempts, checkKind, checkReason, checkTitles, lastFailedCommand } from '../runOutput';
 import type { OutputTarget } from '../runOutput';
 import { useRunEvents } from '../hooks/useRunEvents';
 import { useRunPlanning } from '../hooks/useRunPlanning';
@@ -25,7 +26,10 @@ import { PermissionPanel } from './PermissionPanel';
 import { RunHooks } from './HooksPanel';
 import { McpEvidence } from './McpEvidence';
 import { LifecycleDiagnostics } from './LifecycleDiagnostics';
+import { hasService, type CompositionSnapshot } from '../composition';
+import { CompositionDetails } from './CompositionDetails';
 import type { RunView } from '../types';
+import { progressSnapshot } from '../progress';
 
 /** 复用唯一最新轮订阅返回的事件视图，检查器不再为其额外创建SSE。 */
 export type RunEventView = ReturnType<typeof useRunEvents>;
@@ -33,6 +37,7 @@ export type RunEventView = ReturnType<typeof useRunEvents>;
 /** 检查面板输入；tab 仅控制阅读分类，历史轮不允许管理共享工作树。 */
 interface InspectorPanelsProps {
   run: RunView; // 所选轮次的服务端快照。
+  hostComposition?: CompositionSnapshot; // 当前宿主可用接口；历史来源仍以 run.composition 展示。
   events: RunEventView; // 对应该轮次的事件，不重复订阅最新轮。
   tab: string; // 当前查看分类；任务、计划与 Agent 归在工作组。
   onTab: (value: string, output?: OutputTarget) => void; // 更新分类和可选的输出记录定位。
@@ -46,6 +51,7 @@ interface InspectorPanelsProps {
 /** 分离测试结果、交付文件和内部诊断；参数沿用真实运行事实，返回只读面板及明确的审阅入口。 */
 function InspectorPanels({
   run,
+  hostComposition,
   events,
   tab,
   onTab,
@@ -57,14 +63,15 @@ function InspectorPanels({
 }: InspectorPanelsProps) {
   const { planning } = useRunPlanning(run, historical);
   const elapsed = events.events.at(-1)?.elapsed_ms ?? 0;
+  const delegation = hasService(hostComposition, 'agent.delegation') && hasService(run.composition, 'agent.delegation');
   const workSection = ['tasks', 'plan', 'agents'].includes(tab) ? tab : null; // URL 保持细分入口，顶部只显示一个工作标签。
   const showArtifacts = tab === 'artifacts'; // 文件与产物共用分类，差异视图有自己的阅读空间。
   const pendingPlan = !historical && planning?.pending; // 历史等待状态属于旧快照，不能跳到当前审批。
   const pendingAction = !historical && run.result.permissions.pending;
   const { execution_status, verification, repair_attempts, stop_reason } = run.result;
+  const progress = progressSnapshot(events.events);
   const checks = checkAttempts(run.result);
   const lastCheck = checks.at(-1);
-  const projectChecks = usesProjectChecks(run);
   const showVerification = Boolean(
     checks.length || repair_attempts || run.phase === 'verification',
   );
@@ -96,11 +103,24 @@ function InspectorPanels({
         items={[
           {
             key: 'result',
+            icon: <FileDoneOutlined aria-hidden />,
             label: '结果',
             children: (
               <div className="inspector-overview">
                 <StateBreakdown run={run} />
-                {run.active && <p className="muted">{phaseLabel(run.phase)}</p>}
+                {run.active && !progress && <p className="muted">{phaseLabel(run.phase)}</p>}
+                {progress && <section aria-label="执行进度" className="run-check-summary run-budget">
+                  <h2>{progress.title}</h2>
+                  <p>{run.active ? '剩余预算' : '末次检查剩余预算'}</p>
+                  <dl>
+                    <div><dt>工具</dt><dd>{progress.tools} 次</dd></div>
+                    <div><dt>模型</dt><dd>{progress.turns} 轮</dd></div>
+                    <div><dt>时间</dt><dd>{progress.seconds} 秒</dd></div>
+                  </dl>
+                </section>}
+                {run.result.connect_retries > 0 && <p className="muted">
+                  额外建连 {run.result.connect_retries} 次 · HTTP 请求 {run.result.http_attempts} 次
+                </p>}
                 {(pendingPlan || pendingAction) && onShowDecision && (
                   <div className="inspector-decision">
                     <span>
@@ -125,7 +145,7 @@ function InspectorPanels({
                 )}
                 {failedExecution && (
                   <section className="run-check-summary" aria-label="执行错误">
-                    {modelFailureLabel(stop_reason) && <p>{modelFailureLabel(stop_reason)}</p>}
+                    {executionFailureLabel(stop_reason) && <p>{executionFailureLabel(stop_reason)}</p>}
                     <Button
                       size="small"
                       onClick={/* 执行结束原因与实际事件保存在诊断。 */ () => onTab('diagnostics')}
@@ -155,7 +175,7 @@ function InspectorPanels({
                 )}
                 {showVerification && (
                   <section className="run-check-summary">
-                    <h2>{projectChecks ? '项目测试' : '独立验收'}</h2>
+                    <h2>{checkTitles[checkKind(run)]}</h2>
                     {repair_attempts > 0 && (
                       <p className="muted" role="status">
                         {run.active && !verification ? '正在进行' : '已进行'}第 {repair_attempts} /
@@ -187,7 +207,17 @@ function InspectorPanels({
                     )}
                   </section>
                 )}
-                {Boolean(run.config.mcp_tools?.length) && (
+                {/* 使用本轮已落盘的计数；无事件时不能把耗时当成零。 */}
+                <section className="run-accounting" aria-label="本轮记录">
+                  <h2>本轮记录</h2>
+                  <dl className="compact-dl">
+                    <div><dt>模型调用</dt><dd>{run.result.model_turns} 次</dd></div>
+                    <div><dt>工具调用</dt><dd>{run.result.tool_calls} 次</dd></div>
+                    <div><dt>Token 用量</dt><dd><UsageDisplay run={run} /></dd></div>
+                    {events.events.length > 0 && <div><dt>已记录耗时</dt><dd>{duration(elapsed)}</dd></div>}
+                  </dl>
+                </section>
+                {hasService(hostComposition, 'mcp.factory') && Boolean(run.config.mcp_tools?.length) && (
                   <McpEvidence runId={run.run_id} active={run.active && !historical} />
                 )}
               </div>
@@ -195,6 +225,7 @@ function InspectorPanels({
           },
           {
             key: 'output',
+            icon: <CodeOutlined aria-hidden />,
             label: '输出',
             children: (
               <RunOutputPanel
@@ -209,6 +240,7 @@ function InspectorPanels({
           },
           {
             key: 'files',
+            icon: <FolderOpenOutlined aria-hidden />,
             label: '文件',
             children: (
               <div className="inspector-files">
@@ -238,6 +270,8 @@ function InspectorPanels({
                 ) : run.project ? (
                   <ProjectReviewPanel
                     project={run.project}
+                    issue={run.issue}
+                    projectTest={run.verification_kind ? run.result.verification?.status ?? 'unverified' : undefined}
                     canManage={
                       !historical &&
                       !readOnly &&
@@ -254,6 +288,7 @@ function InspectorPanels({
           },
           {
             key: 'work',
+            icon: <OrderedListOutlined aria-hidden />,
             label: '工作',
             children: (
               <div className="inspector-work">
@@ -262,7 +297,7 @@ function InspectorPanels({
                   options={[
                     { label: '任务', value: 'tasks' },
                     { label: '计划', value: 'plan' },
-                    { label: 'Agent', value: 'agents' },
+                    ...(delegation ? [{ label: 'Agent', value: 'agents' }] : []),
                   ]}
                   value={workSection || 'tasks'}
                   onChange={onTab}
@@ -286,9 +321,9 @@ function InspectorPanels({
                   ) : (
                     <PlanningPanel runId={run.run_id} state={planning!} />
                   ))}
-                {workSection === 'agents' && (
+                {workSection === 'agents' && delegation && (
                   <>
-                    <TeamPanel run={run} historical={historical} readOnly={readOnly} />
+                    {hasService(hostComposition, 'agent.teams') && hasService(run.composition, 'agent.teams') && <TeamPanel run={run} historical={historical} readOnly={readOnly} />}
                     {Boolean(
                       run.result.subagents?.some(
                         /* 团队成员按独立记录展示。 */ (record) => !record.team_id,
@@ -309,6 +344,7 @@ function InspectorPanels({
           },
           {
             key: 'diagnostics',
+            icon: <RadarChartOutlined aria-hidden />,
             label: '诊断',
             children: (
               <div className="inspector-diagnostics">
@@ -318,6 +354,7 @@ function InspectorPanels({
                   hidePending={Boolean(pendingAction && onShowDecision)}
                 />
                 <RunHooks snapshot={run.result.hooks} events={events.events} />
+                <CompositionDetails snapshot={run.composition} toolSources={run.tool_sources ?? undefined} showStages />
                 <LifecycleDiagnostics snapshot={run.lifecycle} live={events.lifecycle} />
                 {checks.length > 0 && (
                   <details className="diagnostic-section">
@@ -349,7 +386,7 @@ function InspectorPanels({
                 </details>
                 <details className="diagnostic-section">
                   <summary>上下文与指令</summary>
-                  <ContextPanel context={run.context} stopReason={run.result.stop_reason} />
+                  <ContextPanel context={run.context} stopReason={run.result.stop_reason} events={events.events} />
                 </details>
                 <details className="diagnostic-section">
                   <summary>运行配置与记录</summary>
@@ -446,6 +483,7 @@ function InspectorPanels({
                         {run.config.context.compression !== 'off'
                           ? ' · read_context（自动只读）'
                           : ''}
+                        {run.config.context.compression === 'scoped' && ' · open_scope · close_scope'}
                       </dd>
                     </div>
                   </dl>
@@ -462,11 +500,13 @@ function InspectorPanels({
 /** 历史检查器只读取终态事件；切换历史不会开启旧任务SSE或重放工具。 */
 function HistoricalInspector({
   runId,
+  hostComposition,
   tab,
   onTab,
   outputTarget,
 }: {
   runId: string; // 已接纳的历史运行编号。
+  hostComposition?: CompositionSnapshot; // 当前宿主操作范围。
   tab: string; // 历史检查器的当前分类。
   onTab: InspectorPanelsProps['onTab']; // 切换分类，不改变继续发送目标。
   outputTarget?: OutputTarget; // 查看历史日志时定位当轮实际记录。
@@ -483,6 +523,7 @@ function HistoricalInspector({
   return (
     <InspectorPanels
       run={query.data}
+      hostComposition={hostComposition}
       events={events}
       tab={tab}
       onTab={onTab}
@@ -494,6 +535,7 @@ function HistoricalInspector({
 
 /** 按选择轮次展示详情；最新轮共享实时事件，历史轮使用独立只读窗口。 */
 export function RunInspector({
+  hostComposition,
   selectedId,
   latest,
   liveEvents,
@@ -505,6 +547,7 @@ export function RunInspector({
   onShowDecision,
 }: {
   selectedId: string; // 所选运行；与最新轮不同时只读固定快照。
+  hostComposition?: CompositionSnapshot; // 已解析的当前宿主服务图。
   latest: RunView; // 最新轮快照，保留运行控制的归属。
   liveEvents: RunEventView; // 对话已建立的唯一实时事件视图。
   tab: string; // 当前分类。
@@ -518,6 +561,7 @@ export function RunInspector({
     <InspectorPanels
       key={latest.run_id}
       run={latest}
+      hostComposition={hostComposition}
       events={liveEvents}
       tab={tab}
       onTab={onTab}
@@ -530,6 +574,7 @@ export function RunInspector({
     <HistoricalInspector
       key={selectedId}
       runId={selectedId}
+      hostComposition={hostComposition}
       tab={tab}
       onTab={onTab}
       outputTarget={outputTarget}

@@ -31,7 +31,7 @@ def worker_main() -> int:
     输入包含已校验的工具参数、绝对目录和本轮只读根；read_roots 为 None 表示独立调用
     仅受工作区边界约束。输入超限时以非零退出；路径错误编码为既有工具错误。
     """
-    from agent_harness.tools.files import SearchFilesArguments, search_files
+    from agent_harness.tools.files import PythonSearchArguments, search_files
 
     raw = sys.stdin.buffer.read(262145)
     if len(raw) > 262144:
@@ -41,7 +41,8 @@ def worker_main() -> int:
     read_roots = request["read_roots"]
     token = FILE_SCOPE.set(None if read_roots is None else (workspace, tuple(Path(root) for root in read_roots)))
     try:
-        args = SearchFilesArguments.model_validate(request["arguments"])
+        # 插件在宿主侧收窄可用参数，内建 worker 再按两种检索共有的传输协议复核。
+        args = PythonSearchArguments.model_validate(request["arguments"])
         data = search_files(workspace, runs_root, args, request["preview_chars"])
         receipt = {"ok": True, "data": data, "error": None, "truncated": data["truncated"]}
     except WorkspaceError as error:

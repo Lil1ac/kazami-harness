@@ -91,7 +91,15 @@ class TaskUpdate(TaskEdit):
     request_id: str = Field(min_length=1, max_length=100)  # 同变更重试保持；不同变更使用新编号。
 
 
+class IssueEvidence(DataModel):
+    """当前工单续轮可按已授权的上轮验收编号回读，不能传入本地文件名。"""
+
+    job_id: str = Field(min_length=36, max_length=36)  # 宿主附加在工单事实中的验收作业编号。
+    check: str = Field(default="", max_length=64)  # 指定登记命令时才展开该项的脱敏输出。
+
+
 TASK_TOOLS = {
+    "read_issue_evidence": (IssueEvidence, "按工单核对中的 job 编号取上次分项结果，check 可指定检查名查看脱敏输出。旧证据不能代替本轮测试。"),
     "task_create": (TaskContent, "创建当前会话工作项，填写范围和完成条件。操作编号由宿主生成；不增加执行权限或预算。"),
     "task_get": (TaskGet, "读取当前会话工作项完整条件、依赖、版本和证据。"),
     "task_list": (TaskList, "分页查看当前会话任务清单；blocked_reason表示尚不可开工。"),
@@ -133,6 +141,19 @@ class WorkStore:
                 CREATE TABLE IF NOT EXISTS skill_packages(name TEXT PRIMARY KEY, metadata TEXT NOT NULL, files TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS skill_preferences(id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, revision TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS integrations(id TEXT PRIMARY KEY, body TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS issues(id TEXT PRIMARY KEY, project TEXT NOT NULL, source TEXT, body TEXT NOT NULL,
+                    UNIQUE(project,source));
+                CREATE VIRTUAL TABLE IF NOT EXISTS issue_search USING fts5(id UNINDEXED, project UNINDEXED, words);
+                CREATE TABLE IF NOT EXISTS issue_study(id TEXT PRIMARY KEY, body TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS issue_materials(id TEXT PRIMARY KEY, issue TEXT NOT NULL, content BLOB NOT NULL);
+                -- 路由回执与作业或运行输入同事务提交。只保存内容指纹和目标，不重复保存用户原文。
+                CREATE TABLE IF NOT EXISTS issue_batches(id TEXT PRIMARY KEY, digest TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS issue_dispatches(id TEXT PRIMARY KEY, issue TEXT NOT NULL, digest TEXT NOT NULL, receipt TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS issue_index(repo TEXT, blob TEXT, parser TEXT, body TEXT, PRIMARY KEY(repo,blob,parser));
+                CREATE TABLE IF NOT EXISTS issue_reviews(
+                    run_id TEXT, version INTEGER, request_id TEXT UNIQUE, body TEXT NOT NULL,
+                    PRIMARY KEY(run_id, version)
+                );
                 CREATE TABLE IF NOT EXISTS teams(id TEXT PRIMARY KEY, body TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS team_operations(id TEXT PRIMARY KEY, digest TEXT NOT NULL, result TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS integration_anchors(id TEXT PRIMARY KEY, body TEXT NOT NULL);
@@ -527,6 +548,11 @@ class TaskController:
         """从可信 manifest 绑定会话/运行及 planning；导入批准步骤，返回 None。"""
         self.service = TaskService(store, str(manifest.session_id or manifest.run_id), str(manifest.run_id))  # 可信边界。
         self.planning = planning  # 执行阶段及当前授权来源。
+        self.issue = manifest.task.issue  # 从宿主任务取工单身份，不采信模型自报项目。
+        self.evidence_job = None  # 没有宿主核对记录时不公开工具。
+        if self.issue and manifest.task.issue_context and manifest.config.permission_policy.read == "allow":
+            facts = json.loads(manifest.task.issue_context)
+            self.evidence_job = (facts.get("核对") or {}).get("job")
         def prepare(state):
             """明确启动新轮时清除旧轮持有及接续提示；过期计划任务保留并阻塞，返回 None。"""
             version = planning.state.plans[-1].version if planning.state.plans else None
@@ -539,8 +565,39 @@ class TaskController:
         if planning.state.plans and planning.state.plans[-1].status == "approved":
             self.service.import_plan(planning.state.plans[-1])
 
+    def read_evidence(self, arguments: IssueEvidence) -> dict:
+        """核对 arguments 的作业与本工单会话和条件版本，返回逐项结果及可选有界脱敏片段。"""
+        from agent_harness.issues.materials import redact
+        if not self.issue or self.evidence_job != arguments.job_id:
+            raise TaskError("issue_evidence_denied", "只能回读本轮固定的验收编号。")
+        with self.service.store.transaction() as db:
+            row = db.execute("SELECT body FROM jobs WHERE id=?", (arguments.job_id,)).fetchone()
+            job = json.loads(row[0]) if row else {}
+            if (job.get("kind") != "issue_validation" or job.get("session_id") != self.service.session
+                    or job["payload"]["issue_id"] != str(self.issue.id)):
+                raise TaskError("issue_evidence_denied", "验收作业不属于此会话。")
+            row = db.execute("SELECT body FROM issue_reviews WHERE run_id=? AND version=?",
+                             (job["run_id"], job["payload"]["version"] + 1)).fetchone()
+            state = json.loads(row[0]) if row else {}
+            if state.get("check_request_id") != arguments.job_id:
+                raise TaskError("issue_evidence_missing", "尚无可回读的最终回执。")
+        result = {"run": job["run_id"], "patch": state.get("patch_sha256"), "status": job["status"], "checks": []}
+        for item in state["checks"]:
+            if arguments.check and arguments.check != item["check"]:
+                continue
+            record = {key: item[key] for key in ("criterion_id", "check", "status", "reason")}
+            if arguments.check:
+                for side in ("baseline", "candidate"):
+                    check = item.get(side) or {}
+                    record[side] = {"exit": check.get("exit_code"),
+                        "output": redact(check.get("stdout", "") + "\n" + check.get("stderr", ""))[-1000:]}
+            result["checks"].append(record)
+        return result
+
     def execute(self, name: str, arguments) -> dict:
         """执行已校验 name/arguments；返回任务结果，业务失败抛 TaskError。"""
+        if name == "read_issue_evidence":
+            return self.read_evidence(arguments)
         if name == "task_create":
             return self.service.create(TaskCreate(**arguments.model_dump(), request_id=self.operation_id(name)))
         if name == "task_update":

@@ -6,6 +6,38 @@ import { makeEvent } from '../test/fixtures';
 import { TurnActivity } from './TurnActivity';
 import * as api from '../api';
 
+it('配对后的执行过程只显示该版本的行为差异，省略命令和原始结果', /* 同一调用只显示一条摘要。 */ () => {
+  const raw = '私有脚本和观察';
+  const events = [
+    { ...makeEvent(1), type: 'tool_started', payload: { call_id: 'a', name: 'run_command', arguments_json: JSON.stringify({ argv: [raw] }) } },
+    { ...makeEvent(2), type: 'tool_result', payload: { call_id: 'a', name: 'run_command',
+      result: { ok: false, data: { behavior_pair: { primary: 'passed', neighbor: 'failed', kind: 'preserve',
+        version: 1, timing: 'before', reason: 'none', feedback: true, actual: raw } } } } },
+  ];
+  render(<QueryClientProvider client={new QueryClient()}>
+    <TurnActivity runId="run-a" liveEvents={events} active phase="处理工具" onInspect={vi.fn()} onOpenOutput={vi.fn()} />
+  </QueryClientProvider>);
+  expect(screen.getByText(/主例通过 · 相邻行为未通过 · 保持原有行为 · 证据版本 1 · 首次源码修改前登记 · 已发出差异提示/)).toBeVisible();
+  expect(document.body).not.toHaveTextContent(/私有脚本和观察|behavior_pair|查看错误|参数与结果/);
+});
+
+it('将工具退回与执行失败区分，显示行为复查结果', /* 只有真实命令回执可以进入命令输出。 */ () => {
+  const events = [
+    { ...makeEvent(1), type: 'tool_result', payload: { call_id: 'a', name: 'run_command',
+      result: { ok: false, error: { code: 'skipped_delivery_reserve' } } } },
+    { ...makeEvent(2), type: 'tool_result', payload: { call_id: 'b', name: 'run_command',
+      result: { ok: true, data: { behavior: { checks: 2, baseline_failures: 1, risks: [],
+        preserved: 1, patch_sha256: 'b'.repeat(64), review: 'supplemented' } } } } },
+  ];
+  render(<QueryClientProvider client={new QueryClient()}>
+    <TurnActivity runId="run-a" liveEvents={events} active phase="处理工具" onInspect={vi.fn()} onOpenOutput={vi.fn()} />
+  </QueryClientProvider>);
+  expect(screen.getByText('整批未执行，保留复验机会')).toBeVisible();
+  expect(screen.getByText('验收 2 项 · 基线未通过 1 项 · 已有行为保持 1/1 · 已补充验证')).toBeVisible();
+  expect(screen.getAllByText('查看输出')).toHaveLength(1);
+  expect(screen.queryByText('查看错误')).not.toBeInTheDocument();
+});
+
 it('过程文字与工具按序显示，思考无需二次展开，用户展开后终态仍保留阅读状态', async () => {
   // 同一轮连续增量驱动展示；不以静态截图代替流式更新与终态切换验证。
   const user = userEvent.setup();
@@ -75,6 +107,10 @@ it('过程文字与工具按序显示，思考无需二次展开，用户展开�
   await user.click(screen.getByText('请求模型'));
   expect(screen.getByText('需要先核对入口。')).toBeVisible();
   expect(screen.getByText('思考').closest('details')).toHaveClass('turn-activity');
+  await user.click(screen.getByRole('button', { name: '思考' }));
+  expect(screen.getByText('需要先核对入口。')).not.toBeVisible();
+  expect(screen.getByText('我先读取文件。')).toBeVisible();
+  await user.click(screen.getByRole('button', { name: '思考' }));
   const rows = [...container.querySelectorAll('.activity-steps > li')];
   expect(rows).toHaveLength(4);
   expect(within(rows[0] as HTMLElement).getByText('需要先核对入口。')).toBeVisible();

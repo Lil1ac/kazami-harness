@@ -3,6 +3,8 @@ export type NativeMethod =
   | "folder.choose"
   | "credential.read"
   | "credential.write"
+  | "forge.credential.read"
+  | "forge.credential.write"
   | "mcp.credential.read"
   | "mcp.credential.write"
   | "file.download"
@@ -27,6 +29,8 @@ export function nativeRequest(value: unknown): NativeRequest {
     "folder.choose",
     "credential.read",
     "credential.write",
+    "forge.credential.read",
+    "forge.credential.write",
     "mcp.credential.read",
     "mcp.credential.write",
     "file.download",

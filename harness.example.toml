@@ -1,13 +1,14 @@
 # 当前切片支持读、搜、写、局部编辑、命令五类工具；命令只用于可信本地任务，配置会保存为运行快照。
-# 登记连接后可指定默认服务商和模型。省略时选首个启用服务商的默认模型。
-# provider = "custom-local"
-# requested_model = "your-model-id"
+# 初始目录来自 src/agent_harness/ecnu.toml，默认 ecnu-plus，Web/CLI 凭据取自 CHATECNU_API_KEY。
+# 仅切换默认模型可取消下一行注释；服务商与角色也可在桌面设置中管理。
+# requested_model = "ecnu-max"
 
 # 配置段可放在文件末尾；没有配置的探索、审阅角色继承父会话。
 # [role_models.review]
 # provider = "custom-local"
 # requested_model = "your-other-model-id"
 
+# 自己声明 custom_providers 将整体替换初始目录，同时使用 ECNU 时复制 ecnu.toml 中的连接段。
 # 自定义服务商的配置段放在文件末尾。选择该服务商时用 --provider custom-local。
 # [custom_providers.custom-local]
 # name = "本机兼容服务"
@@ -55,8 +56,8 @@ load_project_instructions = true
 max_input_bytes = 262144
 max_project_instruction_bytes = 32768
 
-# hybrid：输出外置、旧结果遮蔽，仍有压力再做结构化摘要；off关闭，masking不调用摘要模型。
-compression = "hybrid"
+# scoped：按子任务收起已完成的历史、折叠重复输出；预算不足时沿用 hybrid 的外置、遮蔽与摘要。
+compression = "scoped"
 trigger_ratio = 0.8
 target_ratio = 0.6
 inline_tool_bytes = 8192
@@ -66,3 +67,9 @@ max_summary_bytes = 8192
 # 可选声明供应商窗口，再扣除最大输出和安全余量；估算不等于精确tokenizer。
 # model_context_tokens = 65536
 token_safety_margin = 2048
+
+# 完整工作台启用所有内建业务组。群组列表与各角色实际阶段可用 harness plugins inspect 查看。
+[plugins]
+profile = "workbench"
+# 例如关闭记忆插件及所属工具：disable = ["memory"]
+# 追加已由宿主登记的插件：enable = ["local.project-info"]

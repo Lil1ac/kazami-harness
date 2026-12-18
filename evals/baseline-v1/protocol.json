@@ -1,0 +1,99 @@
+{
+  "arms": {
+    "formal": [
+      "H0",
+      "M"
+    ],
+    "tickets": [
+      "H0"
+    ]
+  },
+  "base": "8f16aa1b5169ebc43f3ac344175a171e0a698cb417d32ec520018f9b3e598a6f",
+  "cases": {
+    "ablation": [],
+    "dev": [],
+    "formal": [
+      "django__django-13128",
+      "pydata__xarray-7233",
+      "django__django-13417",
+      "django__django-16527",
+      "django__django-10973",
+      "django__django-11133",
+      "astropy__astropy-7671",
+      "django__django-16938",
+      "sympy__sympy-16886",
+      "django__django-15280",
+      "django__django-14140",
+      "scikit-learn__scikit-learn-25973",
+      "django__django-11964",
+      "sympy__sympy-12096",
+      "sphinx-doc__sphinx-7757",
+      "scikit-learn__scikit-learn-14894",
+      "django__django-14771",
+      "django__django-15098",
+      "django__django-16662",
+      "sphinx-doc__sphinx-9367",
+      "django__django-16595",
+      "django__django-11820",
+      "sympy__sympy-22080",
+      "pytest-dev__pytest-10051",
+      "sympy__sympy-20428",
+      "django__django-15930",
+      "sympy__sympy-15976",
+      "matplotlib__matplotlib-24177"
+    ],
+    "stability": [
+      "django__django-16938",
+      "scikit-learn__scikit-learn-14894",
+      "django__django-15098",
+      "sympy__sympy-22080"
+    ],
+    "tickets": [
+      "T01",
+      "T02",
+      "T03",
+      "T04",
+      "T05",
+      "T06",
+      "T07",
+      "T08",
+      "T09",
+      "T10",
+      "T11",
+      "T12"
+    ]
+  },
+  "certificate": "a0f00d14b2650d37f17941eaccefa2cf906740ad7358451701e89f83459065c5",
+  "context_limit_bytes": 262144,
+  "endpoint": "https://chat.ecnu.edu.cn/open/api/v1/chat/completions",
+  "generation_defaults": "provider",
+  "goal": "27df294750fe82444fc48ead1ba73a0e7e2b7156dd8fb94fc753706e6c81a2ac",
+  "hypotheses": "a7d9c764febf9eec81815991d58fab1ef5f10b74f29d75c3be6def68e92bc48f",
+  "limits": {
+    "command_timeout_seconds": 30,
+    "max_http_attempts_per_turn": 1,
+    "max_model_turns": 60,
+    "max_tool_calls": 40,
+    "model_max_output_tokens": 4096,
+    "model_turn_timeout_seconds": 120,
+    "run_timeout_seconds": 1200
+  },
+  "max_calls": 5040,
+  "max_trials": 84,
+  "model": "ecnu-plus",
+  "packages": {
+    "fastapi": "0.148.0",
+    "httpx": "0.28.1",
+    "mini-swe-agent": "2.4.6",
+    "pydantic": "2.14.1"
+  },
+  "phases": {
+    "formal": 72,
+    "tickets": 12
+  },
+  "previous": "4e5c8696cdf58bb6e0a5ef3739fb2e0c3fe062f3c77a648770f9fad5c5e9b0db",
+  "python": "3.12.1 (tags/v3.12.1:2305ca5, Dec  7 2023, 22:03:25) [MSC v.1937 64 bit (AMD64)]",
+  "seed": 20261212,
+  "study": "baseline-v1",
+  "tickets": "b1df713b033ba5e421cd87fcca7652faea443fcb1d33fcb567fcee4940c3de12"
+}

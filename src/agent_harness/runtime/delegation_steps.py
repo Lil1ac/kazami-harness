@@ -35,6 +35,16 @@ async def collect_for_handoff(session: Session) -> Proceed:
     turn.delegated = context.manifest.delegation is not None or context.delegation_used
     turn.handoff = turn.delegated and (getattr(executor, "report_only", False) or context.available("model_turns") == 1
                                       or context.available("tool_calls") <= 0)
+    if not turn.delegated and session.progress.local_finish:
+        from agent_harness.runtime.handoff import _root_handoff_blocked
+
+        if not _root_handoff_blocked(session) and (facts := root_handoff_facts(session)):
+            # 普通工作区要求真实、仍匹配的文件回执；只读任务、过期写入和暂停不会转为已交付。
+            turn.handoff, turn.root_handoff_facts = True, facts
+            cause = session.progress.local_finish
+            turn.root_handoff_limit_reason = {"tool_reserve": "max_tool_calls", "model_reserve": "max_model_turns"}.get(cause, cause)
+        else:
+            session.progress.local_finish = None
     if (not turn.delegated and context.manifest.config.context.root_handoff
             and context.available("model_turns") <= 2 and context.result.permissions.pending is None):
         turn.root_handoff_facts = root_handoff_facts(session)

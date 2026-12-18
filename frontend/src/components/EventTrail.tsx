@@ -2,12 +2,14 @@ import { Alert, Button, Empty, Tag } from 'antd';
 import { CheckOutlined, ToolOutlined, MessageOutlined, LoadingOutlined } from '@ant-design/icons';
 import type { ConnectionState } from '../hooks/useRunEvents';
 import { duration, pretty } from '../format';
-import { formatContextBytes, instructionStatusLabels } from '../context';
-import { budgetHandoffTriggerLabels, publicSelfTestReason, publicSelfTestStatusLabels, toolFailureMessage } from '../activity';
+import { contextActionLabel, formatContextBytes, inputSources, instructionStatusLabels } from '../context';
+import { budgetHandoffTriggerLabels, publicSelfTestReason, publicSelfTestStatusLabels, skippedToolReason, toolFailureMessage } from '../activity';
+import { toolBehavior } from '../behavior';
 import { lifecycleOutcomes, lifecycleStages, lifecycleTrace } from '../lifecycle';
+import { progressLabel } from '../progress';
 import type { BudgetHandoffTrigger, PublicSelfTestStatus, RunEvent } from '../types';
 
-const eventLabels: Record<string, string> = {
+export const eventLabels: Record<string, string> = {
   pipeline_stage: '生命周期阶段',
   pipeline_feedback: '生命周期反馈',
   hooks_prepared: '固定 Hooks 定义',
@@ -19,6 +21,7 @@ const eventLabels: Record<string, string> = {
   hook_queued: '接纳生命周期事件',
   hook_dequeued: '生命周期事件已处理',
   permissions_prepared: '固定执行权限',
+  tasks_snapshot: '更新任务清单',
   permission_requested: '等待动作审批',
   automation_authorized: '自动化精确授权已核验',
   permission_resuming: '按批准接续原动作',
@@ -53,6 +56,8 @@ const eventLabels: Record<string, string> = {
   context_compaction_started: '生成历史工作摘要',
   context_summary_response: '历史摘要模型返回',
   model_request_started: '请求模型',
+  model_connect_retry: '模型连接重试',
+  agent_progress: '任务进度',
   model_http_attempt: 'HTTP 请求尝试',
   http_attempt_started: 'HTTP 请求',
   http_attempt_finished: 'HTTP 请求完成',
@@ -85,8 +90,51 @@ const connectionLabels: Record<ConnectionState, string> = {
   error: '连接异常',
 };
 
+/** 公开测试只说明同一用例在两份干净副本中的差异，和独立评分分开。 */
+const comparisonLabels: Record<string, string> = {
+  passed: '基线和候选均通过',
+  fixed: '候选修复了基线失败',
+  preexisting: '基线已有相同失败',
+  regression: '候选新增失败',
+  inconclusive: '无法确定失败原因',
+};
+
+/** 将工具回执的未知字段 value 限定为键值对象，缺失或畸形时按无记录处理。 */
+function fields(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+/** 从 run_command 回执 value 提取复现、复验和公开对照结论。普通命令返回空串，源码和完整日志仅出现在详情中。 */
+function repositorySummary(value: unknown): string {
+  const result = fields(value);
+  const data = fields(result.data);
+  const baseline = fields(data.baseline);
+  const comparison = fields(data.comparison);
+  const code = fields(result.error).code;
+  const issue = toolFailureMessage(result)?.split('\n', 1)[0].slice(0, 110);
+  if (data.status === 'verified' && result.ok === true) {
+    const files = Array.isArray(data.selected) ? ` · ${data.selected.length} 个文件` : '';
+    const risk = comparison.status === 'regression' || comparison.status === 'inconclusive'
+      ? ' · ' + comparisonLabels[comparison.status] : '';
+    return '入口复验通过' + files + risk;
+  }
+  if (code === 'reproduction_error') {
+    const phase = data.candidate ? '入口复验未通过' : '复现未确认';
+    return issue ? phase + ' · ' + issue : phase;
+  }
+  if (typeof comparison.status === 'string' && Object.hasOwn(comparisonLabels, comparison.status)) {
+    const target = typeof comparison.selector === 'string' ? comparison.selector.slice(0, 100) : '';
+    return ['公开测试对照', comparisonLabels[comparison.status], target].filter(Boolean).join(' · ');
+  }
+  if (code === 'comparison_error') return issue ? '公开测试对照 · ' + issue : '公开测试对照未完成';
+  if (result.ok === true && baseline.status === 'failed' && !data.next_action) return '已在干净基线复现';
+  return '';
+}
+
 /** 根据已知事件生成简短摘要；不尝试将工具内容当 HTML 或 Markdown 执行。 */
-function eventSummary(event: RunEvent): string {
+export function eventSummary(event: RunEvent): string {
   const payload = event.payload;
   const lifecycle = lifecycleTrace(event);
   if (lifecycle) {
@@ -100,7 +148,7 @@ function eventSummary(event: RunEvent): string {
   }
   if (event.type === 'subagent_snapshot')
     return String((payload.subagent as { title?: string } | undefined)?.title || '只读委派');
-  if (event.type === 'repair_started') return `第 ${String(payload.repair_attempt)} / 2 次修复`;
+  if (event.type === 'repair_started') return `第 ${String(payload.repair_attempt)} / ${String(payload.max_repair_attempts ?? 2)} 次修复`;
   if (event.type === 'repair_stopped') return String(payload.reason ?? '');
   if (event.type === 'context_prepared') {
     const instruction = payload.instruction as { status?: unknown } | undefined;
@@ -114,6 +162,16 @@ function eventSummary(event: RunEvent): string {
       payload.allowed === true ? '允许请求' : payload.allowed === false ? '达到上限' : '未记录';
     const phase = payload.phase === 'handoff' ? '紧凑收尾 · ' : payload.phase === 'execution' ? '普通输入 · ' : '';
     return `${phase}第 ${String(payload.model_turn ?? '—')} 轮 · ${size} · ${decision}`;
+  }
+  if (event.type === 'agent_progress') {
+    const budget = [];
+    if (typeof payload.remaining_tool_calls === 'number') budget.push(`工具 ${payload.remaining_tool_calls} 次`);
+    if (typeof payload.remaining_model_turns === 'number') budget.push(`模型 ${payload.remaining_model_turns} 轮`);
+    return progressLabel(payload) + (budget.length ? ' · 剩余' + budget.join('、') : '');
+  }
+  if (event.type === 'model_connect_retry') {
+    const cause = payload.exception_type === 'ConnectTimeout' ? '连接超时' : '建连失败';
+    return `第 ${String(payload.model_turn ?? '—')} 轮 · ${cause} · 第 ${String(payload.retry ?? '—')} 次重连`;
   }
   if (event.type === 'closeout_advice') {
     const extras = Array.isArray(payload.other_writes) ? payload.other_writes.join('、') : '';
@@ -138,25 +196,34 @@ function eventSummary(event: RunEvent): string {
     const labels: Record<string, string> = { ready: '已答复', partial: '部分完成', invalid: '答复无效' }; // 收尾答复状态独立于评分。
     return labels[String(payload.status)] ?? '';
   }
-  if (event.type === 'context_action')
-    return (
-      String(payload.kind ?? '') +
-      ' · ' +
-      formatContextBytes(Number(payload.before_bytes ?? 0)) +
-      ' → ' +
-      formatContextBytes(Number(payload.after_bytes ?? 0))
-    );
-  if (event.type === 'model_request_started' && payload.purpose === 'summary')
-    return '生成历史工作摘要';
+  if (event.type === 'context_action') {
+    const label = contextActionLabel(payload.kind, payload.reason);
+    return typeof payload.before_bytes === 'number' && typeof payload.after_bytes === 'number'
+      ? label + ' · ' + formatContextBytes(payload.before_bytes) + ' → ' + formatContextBytes(payload.after_bytes)
+      : label;
+  }
+  if (event.type === 'model_request_started') {
+    const label = payload.purpose === 'summary' ? '生成历史工作摘要'
+      : `第 ${String(payload.model_turn ?? '—')} 轮 · ${String(payload.requested_model ?? '')}`;
+    const sources = inputSources(payload.source_bytes);
+    return sources ? label + ' · 输入 ' + formatContextBytes(sources.total) + ' · ' +
+      sources.rows[0].label + ' ' + formatContextBytes(sources.rows[0].bytes) : label;
+  }
   if (event.type === 'tool_started' || event.type === 'tool_result') {
+    const skipped = event.type === 'tool_result' && skippedToolReason(payload.result);
+    if (skipped) return skipped;
+    if (event.type === 'tool_result' && payload.name === 'run_command') {
+      const behavior = toolBehavior(payload.result);
+      if (behavior?.paired) return behavior.brief;
+      const summary = repositorySummary(payload.result);
+      if (summary || behavior) return [summary, behavior?.brief].filter(Boolean).join(' · ');
+    }
     const failure =
       event.type === 'tool_result' && ['edit_file', 'search_files', 'read_file'].includes(String(payload.name))
         ? toolFailureMessage(payload.result)
         : null;
     return String(payload.name ?? '') + (failure ? ` · ${failure}` : '');
   }
-  if (event.type === 'model_request_started')
-    return `第 ${String(payload.model_turn ?? '—')} 轮 · ${String(payload.requested_model ?? '')}`;
   if (event.type === 'assistant_message') {
     const message = payload.message as { content?: unknown } | undefined;
     return typeof message?.content === 'string'
@@ -168,6 +235,16 @@ function eventSummary(event: RunEvent): string {
   if (event.type === 'verification_skipped')
     return payload.reason === 'not_configured' ? '本次没有配置独立验收' : '执行未完成，跳过验收';
   return '';
+}
+
+/** 展示 event 的展开详情；行为对照回执只提供结构化摘要，不重复渲染原始载荷。 */
+function EventPayload({ event }: { event: RunEvent }) {
+  const behavior = event.type === 'tool_result' && event.payload.name === 'run_command'
+    ? toolBehavior(event.payload.result) : null;
+  return <>
+    {behavior?.detail}
+    {!behavior?.paired && <pre>{pretty(event.payload)}</pre>}
+  </>;
 }
 
 /** 事件轨迹参数；loadOlder 只补历史，不新建 SSE 连接。 */
@@ -239,7 +316,7 @@ export function EventTrail({
                 </summary>
                 <div className="event-expanded">
                   <Tag variant="filled">{event.type}</Tag>
-                  <pre>{pretty(event.payload)}</pre>
+                  <EventPayload event={event} />
                 </div>
               </details>
             </li>

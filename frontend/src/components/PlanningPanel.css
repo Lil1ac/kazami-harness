@@ -40,7 +40,7 @@
 }
 .plan-count {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 .plan-reading-actions {
@@ -56,7 +56,7 @@
   gap: 6px;
   min-height: 28px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
 }
 .plan-disclosure {
@@ -120,15 +120,15 @@
   margin-top: 28px;
 }
 .plan-content h4 {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
   margin: 0 0 10px;
 }
 .plan-content .markdown-message,
 .plan-content > .plan-section > ul {
-  font-size: 13px;
-  line-height: 1.9;
+  font-size: 14px;
+  line-height: 1.8;
 }
 .plan-content .markdown-message h1,
 .plan-content .markdown-message h2,
@@ -177,19 +177,25 @@
   flex: 0 0 22px;
   width: 22px;
   height: 22px;
+  background: var(--raised);
   border: 1px solid var(--line);
   border-radius: 50%;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
 }
 .plan-step-copy {
+  flex: 1;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
   min-width: 0;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.8;
 }
 .plan-step-copy small {
-  display: block;
-  font-size: 10px;
+  flex-shrink: 0;
+  font-size: 12px;
   color: var(--muted);
   margin-top: 3px;
 }
@@ -228,12 +234,13 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  justify-content: flex-end;
 }
 .plan-buttons .ant-btn {
   font-size: 12px;
 }
 .plan-buttons .plan-reject {
-  margin-left: auto;
+  margin-right: auto;
   color: var(--muted);
 }
 .plan-buttons .plan-reject:not(:disabled):hover {
@@ -242,6 +249,7 @@
 }
 .planning-question {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
   margin-top: 16px;
   padding: 20px;
@@ -254,14 +262,38 @@
 }
 .planning-question .ant-radio-group {
   display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
   gap: 8px;
+}
+.planning-question .ant-radio-group:has(> :nth-child(4)) {
+  grid-template-columns: repeat(auto-fit, minmax(min(max(240px, 40%), 100%), 1fr));
 }
 .planning-question .ant-radio-wrapper {
   margin: 0;
-  padding: 10px 12px;
+  padding: 11px 14px;
   border: 1px solid var(--line);
-  border-radius: 7px;
+  border-radius: 10px;
   align-items: start;
+}
+.planning-question .ant-radio-wrapper:not(.ant-radio-wrapper-disabled):hover {
+  border-color: var(--accent);
+}
+.planning-question .ant-radio-wrapper:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.planning-question .ant-input,
+.is-plan-review .review-footer .ant-input {
+  padding: 10px 12px;
+  font-size: 14px;
+  line-height: 1.7;
+  border-radius: 10px;
+}
+.is-plan-review .review-footer .ant-input {
+  margin-bottom: 10px;
+}
+.planning-question .review-heading {
+  padding: 0 0 12px;
 }
 .planning-question .ant-radio-wrapper-checked {
   border-color: var(--accent);
@@ -307,15 +339,19 @@
   margin-right: 8px;
 }
 @media (max-width: 600px) {
+  .plan-buttons { gap: 6px; }
   .plan-buttons .ant-btn {
     min-height: 40px;
-    padding-inline: 10px;
+    padding-inline: 8px;
   }
   .plan-title {
     font-size: 18px;
   }
   .plan-reading-actions {
     gap: 10px;
+  }
+  .plan-buttons .ant-btn-icon {
+    display: none;
   }
 }
 

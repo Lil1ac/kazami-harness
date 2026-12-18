@@ -3,6 +3,7 @@
 from tests.helpers.streaming import model_stream_response
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 from pathlib import Path
 from uuid import uuid4
@@ -11,6 +12,8 @@ import httpx
 import pytest
 
 from agent_harness.runtime.runner import run_task
+from agent_harness.composition import use_plugins
+from agent_harness.kernel import Plugin
 from tests.helpers.permissions import trusted_config
 from agent_harness.schemas import RunConfig, RunLimits, RunManifest, TaskSpec
 from agent_harness.storage.runs import StorageError
@@ -41,12 +44,26 @@ def report(summary="api.py返回42。", *, ids=(), complete=True, **overrides) -
 
 def test_independent_report_drives_parent_delivery_and_counts_once(tmp_path: Path):
     """父工具正文不进入子上下文，真实子报告驱动父文件交付，父子用量不重复累计。"""
+    from agent_harness.runtime.agent import next_candidate
+    from agent_harness.runtime.contributions import runtime_plugin
+    budgets = []
+
+    async def loop(driver):
+        """记录父、子各自的初始可用轮次，委托真实驱动器处理工具和结束候选。"""
+        budgets.append(driver.remaining_model_turns)
+        return await next_candidate(driver)
+
     value = setup_run(tmp_path)
+    replacement = runtime_plugin("fixture.shared_loop", services={"agent.loop": loop})
+    value.config.plugins.disable = ["runtime.loop"]
+    value.config.plugins.enable = [replacement.id]
     (tmp_path / "private.txt").write_text("仅父历史有的工具正文", encoding="utf-8")
-    outcome, requests, history = run_script(value, tmp_path / "records", [
-        response(call("parent-read", arguments='{"path":"private.txt"}')), response(delegate()),
-        response(call("child-read", arguments='{"path":"api.py"}')), response(content=report(ids=["child-read"])),
-        response(call("parent-write", "write_file", '{"path":"result.txt","content":"42"}')), response(content="已使用研究结果。")])
+    with use_plugins(replacement):
+        outcome, requests, history = run_script(value, tmp_path / "records", [
+            response(call("parent-read", arguments='{"path":"private.txt"}')), response(delegate()),
+            response(call("child-read", arguments='{"path":"api.py"}')), response(content=report(ids=["child-read"])),
+            response(call("parent-write", "write_file", '{"path":"result.txt","content":"42"}')), response(content="已使用研究结果。")])
+    assert len(budgets) == 2 and 0 < budgets[1] < budgets[0]
     record = outcome.result.subagents[0]
     assert outcome.result.execution_status == "completed" and (tmp_path / "result.txt").read_text() == "42"
     assert record.report.summary == "api.py返回42。" and not record.report.partial
@@ -58,8 +75,69 @@ def test_independent_report_drives_parent_delivery_and_counts_once(tmp_path: Pat
     assert "api.py返回42" in json.dumps(requests[4], ensure_ascii=False)
     assert not any(message.get("tool_call_id") == "child-read" for message in requests[4]["messages"])
     child = read_child(tmp_path / "records", value.run_id, record.run_id)
+    assert child.manifest.composition == history.manifest.composition
+    root_tools = next(event.payload["tool_sources"] for event in history.events if event.type == "run_started")
+    child_tools = next(event.payload["tool_sources"] for event in child.events if event.type == "run_started")
+    assert child_tools["read_file"] == root_tools["read_file"] == "tools.files"
+    assert "write_file" in root_tools and "write_file" not in child_tools and "delegate_readonly" not in child_tools
     assert child.manifest.parent_run_id is None and child.manifest.delegation.parent_run_id == value.run_id
     assert child.result.subagent_report == record.report and history.result.subagents == outcome.result.subagents
+
+
+def test_readonly_child_cleanup_failure_holds_parent_lease(tmp_path: Path):
+    """只读子段资源关闭失败时，子项和父 Run 都必须保留未完整清理的结论。"""
+    @asynccontextmanager
+    async def resource(context):
+        """只在子段退出时模拟资源关闭失败，根段资源正常回收。"""
+        try:
+            yield
+        finally:
+            if context.manifest.delegation is not None:
+                raise RuntimeError("子段资源未关闭")
+
+    def setup(ctx, config):
+        """将测试资源贡献到 agent 作用域；config 无需参数。"""
+        ctx.effect("agent", "test.child_cleanup", resource)
+
+    plugin = Plugin("test.cleanup", "1", setup)
+    value = setup_run(tmp_path)
+    value.config.plugins.enable = [plugin.id]
+    with use_plugins(plugin):
+        outcome, requests, _ = run_script(value, tmp_path / "records", [
+            response(delegate()), response(content=report(complete=False)),
+        ])
+    assert len(requests) == 2
+    assert outcome.result.subagents[0].cleanup_status == "incomplete"
+    assert outcome.result.cleanup_status == "incomplete" and outcome.result.execution_status == "failed"
+
+
+def test_child_input_plugin_failure_finalizes_and_releases_reserved_budget(tmp_path: Path):
+    """子段记忆快照失败时封存独立失败记录，已预留的模型轮次和工具额度归还父段。"""
+    from agent_harness.memory.plugin import prepare
+    from agent_harness.memory.service import MemoryController
+    from agent_harness.runtime.contributions import runtime_plugin
+
+    class BrokenChildMemory(MemoryController):
+        """根段使用正常记忆，创建子段快照时模拟插件故障。"""
+
+        def fork(self, manifest, emit):
+            """模拟无法为 manifest 建立子记忆 snapshot；无外部操作，也不发出成功事件。"""
+            raise RuntimeError("子段快照故障")
+
+    value = setup_run(tmp_path, max_model_turns=5)
+    plugin = runtime_plugin("test.memory", services={"memory.factory": BrokenChildMemory}, prepare=prepare)
+    value.config.plugins.disable = ["runtime.memory"]
+    value.config.plugins.enable = [plugin.id]
+    with use_plugins(plugin):
+        outcome, requests, _ = run_script(value, tmp_path / "records", [
+            response(delegate(max_model_turns=4)), response(call("parent-read", arguments='{"path":"api.py"}')),
+            response(content="已读取父工作区"),
+        ])
+    assert outcome.result.execution_status == "completed" and len(requests) == 3
+    record = outcome.result.subagents[0]
+    child = read_child(tmp_path / "records", value.run_id, record.run_id)
+    assert child.result.execution_status == "failed" and child.result.model_turns == 0
+    assert record.stop_reason == "subagent_internal_error"
 
 
 @pytest.mark.parametrize("child_failure", [False, True])

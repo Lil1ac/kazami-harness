@@ -1,0 +1,33 @@
+{
+  "stage": "dev",
+  "sha": "33e041925f27554f747107e415514022374aeb0aa9d680099557b7fa13003024",
+  "total": 18,
+  "selection": "2c23965a205917ae7968b2478162ffc3c2b323d2e15e29b49c4d515220af8ab8",
+  "model": "ecnu-plus",
+  "limits": {
+    "max_model_turns": 60,
+    "max_tool_calls": 40,
+    "max_http_attempts_per_turn": 1,
+    "model_turn_timeout_seconds": 120,
+    "command_timeout_seconds": 30,
+    "run_timeout_seconds": 1200,
+    "model_max_output_tokens": 4096
+  },
+  "groups": {
+    "A": null,
+    "B": "after_write",
+    "C": "reserve"
+  },
+  "stable": [],
+  "by_repo": {
+    "django/django": 2,
+    "pytest-dev/pytest": 1,
+    "sympy/sympy": 1,
+    "sphinx-doc/sphinx": 1,
+    "astropy/astropy": 1
+  },
+  "by_tier": {
+    "short": 3,
+    "medium": 3
+  }
+}

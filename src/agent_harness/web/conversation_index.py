@@ -70,6 +70,7 @@ class ConversationIndex:
                     raise SessionError("session_unreadable", "会话项目来源不一致，请打开会话检查。")
             view = by_id[latest_id][0]
             latest = ConversationRunState(
+                issue=view.issue is not None,
                 **{key: getattr(view.result, key) for key in ("execution_status", "validation_status", "cleanup_status")},
                 **{key: getattr(view, key) for key in ("active", "cancelling", "interrupted", "phase")},
             )

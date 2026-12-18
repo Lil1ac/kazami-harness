@@ -1,0 +1,13 @@
+{
+  "base": "d12d2d19ca846d00d2fa0deb05f656107006771e91addb7ccf4e0e6f1b5a68e1",
+  "reason": "二进制缓存无法以 UTF-8 送评，核验后保留不可评分终态，既有发单和计量不变。",
+  "drivers": {
+    "dispatch.py": "6912f0d3a4eef3d8bfd3887b199369d7e4851e3cd355dc59b7b22105dc22ed41",
+    "run_slot.py": "b7af35e808612e1d572596b5231a4dd5f157a04281a01d8213e5b3b297987f76",
+    "launch.cjs": "9fbba08c12e3ff8e10a4e778b7d75b67fa18c9238320059c63a15fdcc09dd214",
+    "seal.py": "b8619514b68591391093656bf5f59be89f0c89675e4b9305e9c8697ca3e5de2f",
+    "quarantine.py": "10ad160f06997ad51d53e58cf6ed4a6eefb480266ccd20494e6f3411d23deafd"
+  },
+  "previous": "c5f105f331d957ee852b3dd4c17a0fba0242cefeee12f4701741d07e076ea70d",
+  "additional": "清理回执中断且事后已单独核对的试次保留失败，计入用量，不再发单。"
+}

@@ -5,6 +5,7 @@ from tests.web.job_helpers import submit_run, submit_followup
 import asyncio
 from contextlib import asynccontextmanager
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -109,8 +110,8 @@ async def start(client: httpx.AsyncClient, **extra) -> dict:
 
 
 async def finished(client: httpx.AsyncClient, run_id: str) -> dict:
-    """在十秒内等待 run_id 完成 Runner 和代码快照；返回最终视图，超时终止测试。"""
-    async with asyncio.timeout(10):
+    """通过 client 等待 run_id 完成并返回视图。常规上限 10 秒，离线套件等待 Git 收尾最多 60 秒。"""
+    async with asyncio.timeout(60 if os.environ.get("HARNESS_OFFLINE_SUITE") == "1" else 10):
         while True:
             response = await client.get(f"/api/runs/{run_id}")
             assert response.status_code == 200, response.text

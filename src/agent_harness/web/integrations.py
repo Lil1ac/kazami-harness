@@ -199,6 +199,8 @@ class IntegrationService:
         """为明确来源和目标登记准备作业并返回记录；重试复用原记录，不重新物化来源。"""
         parent_id = str(body.parent_run_id) if body.parent_run_id else None
         view = self.source(run_id, parent_id)
+        if parent_id is None and view.issue is not None:
+            await asyncio.to_thread(self.manager.issues.require_approval, run_id)
         if getattr(view, "team_sources", None) and body.source_run_ids:
             raise TaskError("team_source_invalid", "团队已汇集全部有效成果，不能再混入单项来源。")
         source_ids = list(dict.fromkeys([run_id, *body.source_run_ids]))
@@ -382,6 +384,9 @@ class IntegrationService:
                 self.check_task = asyncio.create_task(self.check(value, operation.removeprefix("check_")))
                 await self.check_task
             elif operation == "apply":
+                if not value.get("parent_run_id") and value["kind"] == "apply":
+                    # 预览后可能已经退回或发起新一轮，写入前须在作业租约内再次核对。
+                    await asyncio.to_thread(self.manager.issues.require_approval, value["run_id"])
                 await asyncio.to_thread(self.store.apply, value["id"], job["payload"]["expected_revision"], job["payload"]["fingerprint"], self.manager.run_config.permission_policy, self.cancel_event)
             elif operation == "undo":
                 created = await asyncio.to_thread(self.store.undo, value["id"], job["id"], preset, self.cancel_event)

@@ -16,7 +16,12 @@ export interface CommandExecution {
   created_at: string; // 接纳时间，UTC ISO 字符串。
   finished_at: string | null; // 真实收尾时间；在途为空。
   cleanup_status: 'not_needed' | 'complete' | 'incomplete' | 'unknown'; // 清理状态独立于退出码。
+  missing_streams?: ('stdout' | 'stderr')[]; // 本次读取发现原件不可用的流，只能展示事件预览。
   result: {
+    stdout?: string; // 运行时保存的有界标准输出预览。
+    stderr?: string; // 运行时保存的有界错误输出预览。
+    stdout_ref?: string; // 标准输出原件在该轮的相对位置。
+    stderr_ref?: string; // 错误输出原件在该轮的相对位置。
     exit_code: number | null;
     error_code: string | null;
     captured_bytes: number;
@@ -45,6 +50,7 @@ export interface RuntimeMessage {
 
 /** Run 控制与父子命令的只读投影；历史查询不会启动或恢复工作。 */
 export interface RuntimeView {
+  cleanup_job_id?: string | null; // 可复核的命令所属作业；缺失时不提供解锁动作。
   active: boolean; // 主 Run 是否仍由当前宿主持有。
   state: {
     run_id: string; // 本段控制归属。
@@ -57,6 +63,7 @@ export interface RuntimeView {
       spent_seconds: number;
     } | null; // 安全停止后固定的累计预算。
     finished_at: string | null; // 完成收尾后才有时间。
+    cleanup_reviewed_at?: string; // 人工核对通过的时间，原命令退出状态保持不变。
   } | null; // 尚未绑定或旧历史没有控制记录时为空。
   commands: CommandExecution[]; // 本段及直属子段命令，按实际归属停止。
 }

@@ -1,0 +1,19 @@
+# 首次启动的模型目录。部署文件显式声明 custom_providers 时使用部署者自己的目录。
+[custom_providers.custom-ecnu]
+name = "华东师范大学（ECNU）"
+base_url = "https://chat.ecnu.edu.cn/open/api/v1"
+api_key_env = "CHATECNU_API_KEY"
+default_model = "ecnu-plus"
+models = ["ecnu-max", "ecnu-embedding-small", "ecnu-embedding-vl", "ecnu-rerank", "ecnu-rerank-vl", "ecnu-image", "ecnu-tts", "ecnu-decision"]
+
+# 模型列表接口只返回 ID。此处提供用途初值，用户可在模型设置中修改。
+[custom_providers.custom-ecnu.model_kinds]
+ecnu-plus = "chat"
+ecnu-max = "chat"
+ecnu-embedding-small = "embedding"
+ecnu-embedding-vl = "embedding"
+ecnu-rerank = "rerank"
+ecnu-rerank-vl = "rerank"
+ecnu-image = "image"
+ecnu-tts = "tts"
+ecnu-decision = "decision"

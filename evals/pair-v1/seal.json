@@ -1,0 +1,66 @@
+{
+  "archives": {
+    "C": "81d5d0df25ce1be4e1efb5cb121ead1825e088d5eda3a1609bd2755ea90598b7",
+    "CP": "8791a56e27a8e99f5ded049867fb3bb5e1118d2402f3f4dc3868b2b4ffac87f6"
+  },
+  "batch": "116f3ab767f14441721dc74bcb75356b7ddc54a6aeba34eb168559b7014505a1",
+  "certificates": {
+    "astropy__astropy-14365": "4baffc2b0c2c4bc985585ba084d4d8b2a6a3049d05cb3c80a7b4b3d524040f24",
+    "django__django-16145": "e179adcf46f823d718951a0224659b5541f2dfc3008082be5c1f2bdbcdf2e0c4",
+    "matplotlib__matplotlib-24870": "3ccb7038cf8a6db5b99f51cbbcd80421605f391c651aada79a8ab07dc396c7ca",
+    "pydata__xarray-2905": "e61608fd92d16d32e8adbe6b6996a5bcb9c1739aed9287e8d4aa628768883fc9",
+    "pylint-dev__pylint-6903": "6a75a1282cec0261594878710c4deedcf60096ad6876b66cbefcbd84b7c26944",
+    "scikit-learn__scikit-learn-15100": "3a15da6e990a658e911353e30ccf0f4ce5973fb5fe928aea1e72da293ece1938",
+    "sphinx-doc__sphinx-8721": "a4e26260e94ef5c78fdebbda11ba4c49686540bc15f3634aeb5bdd53ffea303f",
+    "sympy__sympy-16597": "037f4996fc5d53b3948a94e94f60edb45653391904ebd58535ecfea354d5c136"
+  },
+  "changes": {
+    "CP": {
+      "src/agent_harness/evaluation/behavior_pair.py": {
+        "after": "b0e6ba9ad77d703b66d0845c7cb23b153bfa0b765926aa1e083fff318e4407f0",
+        "before": null
+      },
+      "src/agent_harness/evaluation/engine.py": {
+        "after": "0c61c3b2bbd8ece50ebf4eabc1396588cfe021b00dec5c3907127cef8448a64b",
+        "before": "e0612fbee400ba06fa5dc220f2ad58c1a3f0824d95935ee59800cf6f39b9c214"
+      },
+      "src/agent_harness/evaluation/repository.py": {
+        "after": "cb32472ca8451cd85775ec22e97f23f6878c5e1502f059562ac52feffe551ea5",
+        "before": "a0674e856bfcddcb9b05bf5ffeeb1b40ad1153f7e939bae997eb515761efa1d9"
+      },
+      "src/agent_harness/evaluation/reproduction.py": {
+        "after": "cd7646ac9d0fd36ed34d2a562b6d584544f1487316f94c47ced9404cdd518d2d",
+        "before": "b4c747c49773be65cbe8edd7872dd2c74f4270423aef1054e113e6c57eb56e5b"
+      }
+    }
+  },
+  "drivers": {
+    ".runtime/abc-v1/launch.cjs": "b04adceeef3429cdfc767327b96775bd0832c1fe58f8c2bdd856b8fe1f24baa4",
+    ".runtime/pair-v1/launch.cjs": "9b30a9543dd250701b7dbbc3376a36452231bf2f6da198d8d9863ee27d18d360",
+    "desktop/dist/native.js": "a9e5e43d2184263905e71c0b6ccef700eaaf4e93addbcecfaa7b850d751b895f",
+    "evals/abc-v1/batches.py": "30ea1a68099eaab5608c625c3b0b4509b63cc80a01c158cf70dd2dfda0efa04d",
+    "evals/abc-v1/dispatch.py": "f4e5802b03bb1bab9705c1c86089d6d0094a8852140b32deb3c3ff78d6c9a7de",
+    "evals/abc-v1/preregistration.md": "9f6860e3c61bda7625f2b4fbacb13709caec6c109f33727f2a0f9cbc7792a63f",
+    "evals/abc-v1/registry.py": "48669cd860ac0f5764e62c3b05fec1478082564d6f64c4d3e4d43f947ad718ab",
+    "evals/abc-v1/worker.py": "216d74c7f495045fa00edd59ed891f24f827c1d953cb640a1172a30001bcb38b",
+    "evals/pair-v1/batches.py": "6d55a54be1b20ed0747367831fc898ffbd610b73b484f9e9d40b8ee894859734",
+    "evals/pair-v1/behavior_pair.py": "b0e6ba9ad77d703b66d0845c7cb23b153bfa0b765926aa1e083fff318e4407f0",
+    "evals/pair-v1/build.py": "6bf2aa128c9b2dd8c7497bcd83753792eb390794d0670fc47a2391ccd5a6c349",
+    "evals/pair-v1/candidate.json": "d712517fc3d17c0f4bbe4137ba85632eaaecc282c4755e611910a0b4228b9ced",
+    "evals/pair-v1/dispatch.py": "905f7d6fc6bccfe3a7465a49195b7cc04e8dd5752c05b6ec0a4ec00f215ba25c",
+    "evals/pair-v1/integration.patch": "0b825a2a231037e6735a48f49d95b3f68937cd032fee30a1d476038775a79006",
+    "evals/pair-v1/preregistration.md": "6b60c48aa1bafc01911aa81b12512e70076f7da883d1261898711685ca8182ff",
+    "evals/pair-v1/registry.py": "cfec173511cd176a1a58695873f98349af6d28dcdac974cd743759046f9c5e84",
+    "evals/pair-v1/worker.py": "8126957ba640d7db9b925891b12f6aa02eb2058738d4affbbb95b7c11a3c446f",
+    "evals/study-v5/dispatch.py": "d05d52a73e1ef304260e467d81bd0de0ab87d71b5c3b12b27db8d1e92354ad50",
+    "evals/study-v5/materials.py": "c3687590e7967c37e54f6c0d6d374919fbb2711cee156000818864fabbcdd4ed",
+    "evals/study-v5/receipts.py": "c260d1c30cebddc02691185b6007f3801692431b6240c7f63881d730f3913cf6",
+    "evals/study-v5/registry.py": "a430c84e2b198bdbe8e1650682b4ecf40eba680d968a5642bf6bdfe711c85a81",
+    "evals/study-v5/worker.py": "9b8a63e2679579decc6a5bf36c5e63458ce0b461c22bcb4c888b010e5ec740b7",
+    "evals/versions/paired.py": "f9b2c23f5d4f7f3aa2b62d5af35bd6a52d2623616d2da226d985e50af9af44a1",
+    "evals/versions/paired_results.py": "d5d32a1951cc4404944fbfbc3d689d17657e0d8682e52388b944994793123b04",
+    "src/agent_harness/evaluation/study_versions.py": "a809c54b10a2b2a138eb02ac6a7b361affab3121162b26045324c31571089887",
+    "src/agent_harness/providers/usage.py": "e93508b6246577fe2509247990c45ebd42518a4e657ed5f20faa9903946358a7"
+  },
+  "protocol": "a4a4254768decf6f44652282cf6918b658109fcbb09c2825b66eb37af0366945"
+}

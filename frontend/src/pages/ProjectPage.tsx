@@ -1,11 +1,17 @@
 import { useQuery } from '@tanstack/react-query';
 import { Alert, Button, Drawer, Skeleton } from 'antd';
-import { PlusOutlined, SettingOutlined } from '@ant-design/icons';
+import {
+  AuditOutlined, BranchesOutlined, DatabaseOutlined, FolderOutlined, PlusOutlined,
+  QuestionCircleOutlined, ReadOutlined, SettingOutlined, ToolOutlined,
+} from '@ant-design/icons';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { errorMessage, getOptions } from '../api';
+import { hasService } from '../composition';
 import { ConversationHistory } from '../components/ConversationHistory';
 import { ProjectSettingsPanel } from '../components/ProjectSettingsPanel';
 import { MemoryPanel } from '../components/MemoryPanel';
+import { RepositorySettings } from './ForgeSettings';
+import './ConversationWorkspace.css';
 
 /** 一个项目的会话入口；新建与继续使用不同路由，读取本页不会发起任务。 */
 export function ProjectPage() {
@@ -33,6 +39,9 @@ export function ProjectPage() {
     queryFn: /* 读取当前真实登记。 */ ({ signal }) => getOptions(signal),
     staleTime: 15000,
   });
+  const node = options.data?.node; // 托管节点只允许操作者绑定已登记项目的来源。
+  const viewer = node?.role === 'viewer';
+  const memoryEnabled = !options.data?.node && hasService(options.data?.composition, 'memory.factory');
   const project = options.data
     ? options.data.recent_projects.find(
         /* 身份由宿主目录登记确定。 */ (item) => item.id === projectId,
@@ -58,18 +67,21 @@ export function ProjectPage() {
     <div className="project-workspace">
       <header className="project-workspace-header">
         <div>
-          <h1>{project.label}</h1>
-          <p className="project-workspace-path">{project.path}</p>
+          <h1><FolderOutlined className="page-emblem" aria-hidden /><span>{project.label}</span></h1>
+          <p className="project-workspace-path">
+            <span>{project.path}</span>
+            {project.branch && <span><BranchesOutlined aria-hidden /> {project.branch}</span>}
+          </p>
         </div>
         <div className="workspace-actions">
-          <Button onClick={/* 读取记忆不启动模型。 */ () => showMemory(true)}>项目记忆</Button>
-          <Button
+          {memoryEnabled && <Button icon={<DatabaseOutlined aria-hidden />} onClick={/* 读取记忆不启动模型。 */ () => showMemory(true)}>项目记忆</Button>}
+          {!viewer && <Button
             icon={<SettingOutlined />}
             onClick={/* 明确打开当前项目设置。 */ () => showSettings(true)}
           >
-            项目设置
-          </Button>
-          {project.available === false ? (
+            {node ? '来源绑定' : '项目设置'}
+          </Button>}
+          {viewer ? null : project.available === false ? (
             <Button type="primary" icon={<PlusOutlined />} disabled>
               新建对话
             </Button>
@@ -84,6 +96,14 @@ export function ProjectPage() {
           )}
         </div>
       </header>
+      {project.kind === 'project' && (
+        <nav className="project-shortcuts" aria-label="项目工具">
+          {!viewer && <Link to={'/issues?research=1&project=' + encodeURIComponent(project.id)}><QuestionCircleOutlined aria-hidden />代码问答</Link>}
+          {!viewer && <Link to={'/issues?new=1&project=' + encodeURIComponent(project.id)}><ToolOutlined aria-hidden />修复任务</Link>}
+          <Link to={'/issues?stage=待我审阅&project=' + encodeURIComponent(project.id)}><AuditOutlined aria-hidden />成果审阅</Link>
+          {!options.data?.node && <Link to={'/evaluations?lab=cases&project=' + encodeURIComponent(project.id)}><ReadOutlined aria-hidden />评测题库</Link>}
+        </nav>
+      )}
       {project.available === false && (
         <Alert
           type="warning"
@@ -92,17 +112,22 @@ export function ProjectPage() {
         />
       )}
       <ConversationHistory key={projectId} projectId={projectId} />
-      <Drawer title="项目记忆" open={params.get('memory') === '1'} onClose={/* 关闭不更改知识。 */ () => showMemory(false)} destroyOnHidden styles={{ wrapper: { width: 'min(100vw, 720px)' } }}>
-        {params.get('memory') === '1' && <MemoryPanel projectId={projectId} consolidationId={params.get('consolidation') || undefined} />}
+      <Drawer className="project-workspace-drawer" title="项目记忆" open={memoryEnabled && params.get('memory') === '1'} onClose={/* 关闭不更改知识。 */ () => showMemory(false)} destroyOnHidden styles={{ wrapper: { width: 'min(100vw, 720px)' } }}>
+        {memoryEnabled && params.get('memory') === '1' && <MemoryPanel projectId={projectId} consolidationId={params.get('consolidation') || undefined} />}
       </Drawer>
       <Drawer
-        title="项目设置"
-        open={params.get('settings') === '1'}
+        className="project-workspace-drawer"
+        title={node ? '来源绑定' : '项目设置'}
+        open={!viewer && params.get('settings') === '1'}
         onClose={/* 关闭设置不发起任务或保存草稿。 */ () => showSettings(false)}
         destroyOnHidden
         styles={{ wrapper: { width: 'min(100vw, 480px)' } }}
       >
-        <ProjectSettingsPanel key={project.id} project={project} />
+        {node ? (
+          !viewer && <RepositorySettings key={project.id} project={project.id} />
+        ) : (
+          <ProjectSettingsPanel key={project.id} project={project} hooksEnabled={hasService(options.data?.composition, 'hooks.factory')} />
+        )}
       </Drawer>
     </div>
   );

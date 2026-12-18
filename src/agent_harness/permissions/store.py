@@ -88,8 +88,12 @@ class PermissionStore:
                             hook_status = event.payload["hook"]["status"]
                             if hook_status in {"completed", "failed", "cancelled"}:
                                 status = "executed" if hook_status == "completed" else "failed"
-                        if value["name"] == "verification" and event.type == "verification_result":
-                            status = "executed" if event.payload["verification"]["status"] == "passed" else "failed"
+                        phase = value["arguments"].get("issue_phase")
+                        expected = {"baseline": "issue_baseline_result", "build": "issue_build_result"}.get(phase, "verification_result")
+                        if value["name"] == "verification" and event.type == expected:
+                            result = event.payload["verification"]["status"]
+                            status = "executed" if result == "passed" or phase == "baseline" and result == "failed" else "failed"
+                            break  # 单次批准只对应首次匹配的真实回执，后来的返修不能追认本次结果。
                         elif not value.get("hook") and event.type == "tool_result" and event.payload.get("call_id") == "resume_" + value["id"]:
                             status = "executed" if event.payload["result"]["ok"] else "failed"
                 except (StorageError, KeyError):

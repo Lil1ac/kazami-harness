@@ -1,6 +1,6 @@
 # 上下文管理：项目指令、分层压缩与输入预算
 
-本阶段对应 [PRD](PRD.md) 的 V0.2 上下文管理第一片。CLI 与网页共用同一实现：启动任务时固定项目约定，每次请求模型前检查完整输入。原始事件继续保留。已接入输出外置、规则遮蔽、结构化摘要与只读证据回读；中断后通过普通消息接续；递归指令发现和容器仍待实现。
+CLI 与网页在启动任务时固定项目约定，每次请求模型前检查完整输入。宿主保留原始事件，根据本轮预算决定哪些内容直接展示、哪些改用引用、哪些可以摘要。运行中的提醒和收尾见[执行进度和剩余预算](LONG_RUNNING.md#执行进度和剩余预算)。
 
 ## 1. 使用方式
 
@@ -83,14 +83,15 @@ len(json.dumps(
 
 ## 6. 分层压缩策略（2026-10-22）
 
-压缩配置逐字段合并，未显式配置时默认 off；运行使用并保存当次完整策略。仓库harness.example.toml明确采用hybrid。
+压缩配置逐字段合并，每次运行保存采用的策略。代码缺省值为 `off`。仓库的 `harness.example.toml` 启用 `scoped`，使用独立 TOML 的宿主可在同一位置选择策略。
 
 ~~~toml
 [context]
 load_project_instructions = true
 max_input_bytes = 262144
 max_project_instruction_bytes = 32768
-compression = "hybrid"          # off / masking / hybrid
+compression = "scoped"          # off / window / masking / hybrid / scoped
+budget_projection = true        # hybrid 与 scoped 下启用预算分页、命令节选和按需压缩
 trigger_ratio = 0.8
 target_ratio = 0.6              # 必须小于trigger_ratio
 inline_tool_bytes = 8192        # 外置阈值，UTF-8字节，最小512
@@ -102,24 +103,50 @@ token_safety_margin = 2048
 ~~~
 
 - off：完整历史检查，超限停止，不提供额外回读工具。
+- `window` 只在窗口内展示完整工具交互，更早的批次按引用回读。
 - masking：成功大输出先外置，接近预算时遮蔽旧成功结果，保留元数据与引用；不调用摘要模型。
 - hybrid：规则处理后仍有压力时，才对完整旧工作片段生成结构化摘要。
+- `scoped` 根据同一 Agent 的子任务开闭和工具回执内容决定本轮展示哪些历史。剩余输入继续按 `hybrid` 的预算规则处理。
 
 compression.py维护输入投影，原列表不覆盖。run_started继续保存完整初始历史，assistant_message/tool_result追加原始执行消息；摘要用独立事件，不能混入用户真实对话。
 
-固定保留宿主规则、当前AGENTS.md、全部用户原文、最近完整批次和含失败结果的批次；不拆工具调用与结果。摘要候选不能跨这些边界，优先选择内容较多的旧片段；小于1KiB的零散片段保持原文，避免为极少字节反复调用模型。当前不声称自动识别所有语义冗余或当前有效需求。
+摘要不会跨过宿主规则、当前 AGENTS.md、用户原文、最近完整批次或包含失败的批次。工具请求与结果保持配对。失败命令的长日志仍可用带原始引用的诊断节选展示，退出码和失败状态保持不变。
 
 执行顺序：
 
-1. 成功结果超过inline_tool_bytes，保存当时捕获的正文；输入副本换为状态、路径/游标、截断标记、短预览和ctx引用。
-2. 每次请求前计量；超过触发比例时按最旧优先遮蔽旧成功工具正文，尝试降至目标比例。
-3. 仍有压力且有摘要额度时选择旧区间。摘要输入自身也检查字节和声明窗口预算，必要时缩小选区。
+1. 文件工具按实际回执预算返回一页。压缩器外置过长的内容，再将符合条件的重复回执改为引用。
+2. 每次请求前计量。超过触发比例时按最旧优先遮蔽旧成功工具正文，尝试降至目标比例。
+3. 启用预算投影后，若仍超出输入限额的 15/16，优先把较大的成功工具正文改成可回读引用。仍有压力且有摘要额度时选择旧区间。摘要输入自身也检查字节和声明窗口预算，必要时缩小选区。
 4. 无工具摘要请求返回严格JSON，字段为goal、decisions、changes、evidence、open_issues、next_steps；拒绝格式无效、工具调用、截断、过大或没有实际缩小的结果。
 5. 成功变换先写事件，再提交内存投影。摘要失败明确停止，不采用部分替换；最终仍超限时按字节或估算token的原因停止，不无界重试。
 
 摘要与执行共用供应商适配器、输出上限、单轮超时、HTTP重试和运行总截止时间。model_turns、http_attempts和usage包含摘要；另有max_summary_calls子预算，并给后续正常执行至少保留一轮。结构校验不能保证语义完整，历史测试只作参考，不改变本轮宿主验收或审阅。
 
 ## 7. 证据外置与回读
+
+### 读取文件的指定区间
+
+`read_file` 可以按行定位或按 UTF-8 字节分页。已知目标在第 120 行附近时，可先调用下面的参数。
+
+~~~json
+{"path":"src/example.py","start_line":120,"max_lines":30}
+~~~
+
+- `start_line` 从 1 开始，`max_lines` 默认 40，范围 1 到 1,000。不能同时指定非零 `offset`。超过 8 MiB 的文件请改按字节读取。
+- `offset` 是文件起点算起的字节偏移，默认 0。`max_bytes` 默认 8,192，范围 1 到 65,536，按行读取也受该上限约束。
+- 若回执含 `next_line`，可从该行继续。截断可能发生在行中间，此时 `next_line` 为空，按 `next_offset` 续读才能完整接上该行。只有 `eof=true` 表示已到文件末尾。
+
+在 `hybrid` 和 `scoped` 中启用 `budget_projection` 后，宿主会把文件路径、指纹、页码、JSON 转义和证据引用都算入 `inline_tool_bytes`。超出时沿 UTF-8 字符边界缩短本页并更新游标。连一个字符都放不下时，沿用外置回读流程。调用方应使用实际返回的游标，避免按请求的行数或字节数跳过内容。[文件工具与分页实现](../src/agent_harness/tools/files.py)
+
+### 相同结果如何去重
+
+启用预算投影的 `hybrid` 和 `scoped` 都会识别同一文件的相同页。宿主先真实读取文件，再核对相对路径、完整文件 SHA-256、字节起点、长度和可见正文。按行读取和按字节读取即使参数不同，只要上述事实全部相同就可复用。无法取得完整指纹或文件已经变化时不合并。`scoped` 还会核对搜索、列表和命令的工具名、参数、业务结果及截断状态。只有截断预览的命令不去重。
+
+只有成功批次、较早原文仍可见、归档成功且确实缩小输入时，后一次结果才改为引用。`duplicate_of` 指向较早的消息位置，`context_reference` 指向这一次的原始回执。较早原文退出可见范围后，后一次原文仍可重新展示。去重只影响后续请求的输入，工具调用仍计数。
+
+### 命令输出与历史回读
+
+在 `hybrid` 或 `scoped` 启用预算投影后，长命令输出或已截断的预览可改用诊断节选。宿主优先保留断言、文件行号、异常栈和测试结论，找不到这些线索时保留开头和结尾。事件显示 `context_action` 的 `kind=offload`、`reason=command_excerpt`。缺少截断前的捕获流时，宿主不会据此继续裁剪失败证据。[节选规则](../src/agent_harness/context/command_output.py)
 
 启用压缩后自动提供只读read_context，不扩大四类基础工具的文件或命令权限。额外定义参与输入计量，调用占工具次数，页面明确显示历史回读。
 
@@ -131,7 +158,7 @@ offset与next_offset按字节；单页64至16384字节，使用返回游标继�
 
 归档在受保护的运行context目录，以内容SHA-256命名。模型只提交引用，不能提交磁盘路径。单对象最多8MiB、本运行新增对象合计64MiB；容量不足不发布引用，原结果保留并继续受输入预算限制。读取检查摘要、普通文件身份与路径，拒绝链接。祖先回读沿同会话父链核对可信终态，最多256个关系，不开放其他会话。
 
-引用保存的是当时返回的工具结果，不等于完整源文件；原分页或进程输出已截断时保留其语义。成功命令结果外置时，额外尝试提供captured_streams的stdout/stderr引用，指向实际捕获日志；不可用流列入unavailable_streams，捕获超限保留capture_output_limit_exceeded。未保存的部分不能称为完整输出。
+文件游标与归档游标独立。`read_file` 的 `next_offset` 用于继续读取当前文件，`read_context` 的 `next_offset` 用于继续读取归档对象。引用保存当时的工具回执，可能仅含一页。命令结果外置时，`captured_streams` 可提供 stdout 和 stderr 的实际捕获日志引用，不可用的流列入 `unavailable_streams`。若 `capture_output_limit_exceeded` 为真，未捕获的部分无法从归档恢复。
 
 read_context的最新结果不会立即再次外置，避免刚取回就被替换。读取历史不重放工具，也不能证明当前文件与历史相同。
 
@@ -141,7 +168,7 @@ read_context的最新结果不会立即再次外置，避免刚取回就被替�
 
 | 事件 | 事实 |
 | --- | --- |
-| context_action | offload/mask/summary/summary_failed；原始消息零基半开区间、指纹、引用、整体输入前后字节数、可空结构化摘要与原因 |
+| context_action | offload、mask、summary、summary_failed、scope_fold、deduplicate。记录原始消息零基半开区间、指纹、引用、整体输入前后字节数及触发原因。scope_id 标识折叠的子任务，duplicate_of 指向较早的相同输出。 |
 | context_compaction_started | 选区、实际摘要请求messages/tools、输入大小、本运行摘要序号 |
 | context_summary_response | 实际摘要响应，和执行assistant_message分别保存 |
 | model_request_started / model_response | purpose区分execution与summary，统一模型和用量计数 |
@@ -164,6 +191,30 @@ uv --cache-dir .uv-cache run python tests/helpers/serve_compression_fixture.py -
 首版尚无向量检索、子Agent隔离、可进化过滤规则或摘要语义质量保证。摘要只投影模型输入，不保存文件或进程的执行状态。全部用户要求、失败信息或单个受保护工具批次本身占满预算时仍会停止，不能宣称无限会话或已证明能力提升。
 
 参考：[DeepSeek裁剪](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/compaction/compaction-tool-result-pruner/README.md)、[DeepSeek压缩](https://deepseek-harness.github.io/deepseek-harness/en/reference/subsystems/compaction)、[Deep Agents](https://docs.langchain.com/oss/python/deepagents/context-engineering)、[Observation masking实证](https://arxiv.org/html/2508.21433v3)。本项目采用自己的Python实现，不声称复现其评测成绩。
+
+## 10. 同一 Agent 的子任务与原文回读
+
+在 `scoped` 模式下，根 Agent 可用 `open_scope(title, task_id?)` 开启多步排查。工具返回稳定的 `scope_id` 和父任务编号。可选的 `task_id` 必须属于当前会话的任务清单。内层工作完成后用 `close_scope(scope_id, result)` 提交结论，继续处理父任务。简单任务可以直接执行。开闭工具都计入工具预算，可以和已确定、互相独立的读取放在同一轮。
+
+例如，先开启“核对旧日志”，连续读取历史记录，再以“错误首次出现在第三次重试”关闭。父任务下一次看到这条结论和原文引用。模型需要核对第三次重试的精确日志时，用 `read_context` 按字节取回当时的记录。开启或关闭所在的整批调用均保留，避免同批的其他回执丢失。范围内部的用户要求、独立答复、包含失败的整批调用继续可见。归档超额时仍可提交结论，宿主跳过这次范围折叠。
+
+子任务范围折叠和[重复结果去重](#相同结果如何去重)分别记录。前者保留关闭范围时的结论，后者保留同一次调用的独立回执引用。
+
+范围状态由已提交的工具回执重建。关闭请求已发出但回执未落盘时，中断续聊仍看到该子任务处于进行中。关闭已提交时，宿主先核验归档再生成折叠输入。网页从 **本轮详情 → 诊断 → 上下文与指令** 展示父子关系、状态、结论、每次折叠前后的大小，以及最近 50 条成功回读的字节区间。
+
+实现借鉴 Spine 的同一 Agent 嵌套子任务、ReFold 的可逆输入投影，以及 Adaptive Context Elasticizer 按任务状态选取历史的思想。本项目用工具回执、内容指纹和预算规则决定取舍，额外模型调用只来自已有的预算摘要机制。[Spine](https://arxiv.org/abs/2610.37224) · [ReFold](https://arxiv.org/abs/2610.07863) · [Adaptive Context Elasticizer](https://arxiv.org/abs/2606.31564)
+
+### 离线对照
+
+仓库根目录运行 `python -m tests.helpers.compare_scope_context` 可复现。它在三个既有开发题的独立副本中执行相同的读写决定，使用原题评分器，每次输入上限 65,536 字节，每个试次最多 16 个模型回合。下表为一次实测中所有请求的累计输入字节，包含系统提示、工具声明和实际发出的开闭轮次。
+
+| 开发题 | hybrid | scoped 单独开闭 | scoped 与读取同批开闭 |
+| --- | ---: | ---: | ---: |
+| 去重词列表（短题） | 178,867 | 184,437（未开启子任务） | — |
+| 统计词频（读历史） | 446,618 | 496,833 | 426,503 |
+| 汇总账户（读历史） | 449,141 | 499,260 | 429,026 |
+
+8 个离线试次均通过原题评分，额外摘要调用均为 0。两个长题各包含四段历史读取和一次复读。单独开闭多用两轮，累计输入比 `hybrid` 增加约 11%。将开闭和读取同批提交时，模型轮次都为 10，累计输入分别减少 4.50% 和 4.48%。短题在每次请求中多带 1,114 字节的工具定义与指引。报告同时保存逐轮输入和峰值，这两道长题的单次输入峰值均略高于 `hybrid`。真实模型的决策、token 用量和费用仍需单独测量。
 
 
 ## 手动技能与固定前缀（2026-10-23）

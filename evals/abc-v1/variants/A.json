@@ -1,0 +1,26 @@
+{
+  "archive": "28b9db9789b397cf8ceb3796880887b12917c18623a53ae8aaec875b19143e2f",
+  "files": {
+    "src/agent_harness/evaluation/behavior.py": {
+      "after": "f50aa7ec41d7d592256c8c1972219c15c9aabb98f0a59cc5e70146fb6439b225",
+      "before": null
+    },
+    "src/agent_harness/evaluation/behavior_observer.py": {
+      "after": "0330849816a7e8be4ad1a4094021bc8de8088626e12887af39a02f45a2b6acb8",
+      "before": null
+    },
+    "src/agent_harness/evaluation/repository.py": {
+      "after": "9ebedec7720628abe0966ad0a8093391819ef5724f035dd81def148f809cf668",
+      "before": "a0674e856bfcddcb9b05bf5ffeeb1b40ad1153f7e939bae997eb515761efa1d9"
+    },
+    "src/agent_harness/evaluation/reproduction.py": {
+      "after": "30a0e52ba6fd2b4d149df8573498fecdf512ea7a3bd974afd1d1a17ca632170c",
+      "before": "b4c747c49773be65cbe8edd7872dd2c74f4270423aef1054e113e6c57eb56e5b"
+    },
+    "tests/evaluation/test_behavior_review.py": {
+      "after": "0fdb81046f3b18d3cf7ab73fc5ff7e966a3d3980821f36b2a23619341b04c85e",
+      "before": null
+    }
+  },
+  "patch": "3451c20663760713bf69f3fe60b3aff9a6432042ade33977c8200e94feee079d"
+}

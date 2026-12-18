@@ -5,7 +5,7 @@ import { errorMessage, getPermissions } from '../api';
 import type { ActionDecision, PermissionAction, PermissionMode, RunView } from '../types';
 import './PermissionPanel.css';
 import { readableCommand, ReviewDiff, ReviewFooter, ReviewHeading } from './ReviewSurface';
-import { CheckOutlined, DownOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
+import { CheckOutlined, CodeOutlined, DownOutlined, FileTextOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
 import './ComposerSelect.css';
 
 const modes = [
@@ -93,6 +93,15 @@ export const PermissionSelect = memo(function PermissionSelect({
   );
 });
 
+/** 从固定动作提取授权影响，当前审批固定显示在按钮上方，历史记录中与参数一起展示。 */
+function ActionRisk({ action }: { action: PermissionAction }) {
+  if (action.name === 'run_command' || action.name === 'verification')
+    return <p className="review-note permission-risk">在本机执行，可按系统权限访问文件与网络。</p>;
+  if (['edit_file', 'write_file'].includes(action.name) && action.arguments.overwrite === true)
+    return <p className="review-note permission-risk">允许覆盖，执行前会重新核对目标版本。</p>;
+  return null;
+}
+
 /** 展示action的固定输入；文件对比快照，集成动作保留完整结构，命令有可读与精确两层。 */
 function ActionContent({ action }: { action: PermissionAction }) {
   const args = action.arguments;
@@ -100,6 +109,17 @@ function ActionContent({ action }: { action: PermissionAction }) {
   return (
     <>
       {action.hook && <><p>Hook：<strong>{action.hook.key}</strong> · {action.hook.event}</p><details><summary>本次事件输入</summary><pre>{JSON.stringify(action.hook.input, null, 2)}</pre></details></>}
+      {command && (
+        <>
+          {action.name === 'verification' && args.issue_phase === 'baseline' &&
+            <strong>修复前测试 · 本次批准只允许检查原版本</strong>}
+          {action.name === 'verification' && args.issue_phase === 'build' &&
+            <strong>项目构建 · 仅允许构建当前候选，测试需单独批准</strong>}
+          {action.name === 'verification' && args.issue_phase === 'candidate' &&
+            <strong>候选回归 · 本次批准仅对应当前工作树版本</strong>}
+          <pre className="permission-command" aria-label="命令参数">{readableCommand(args.argv)}</pre>
+        </>
+      )}
       <div className="permission-target">
         <span>
           {command
@@ -118,17 +138,13 @@ function ActionContent({ action }: { action: PermissionAction }) {
         <details><summary>固定工具定义与连接指纹</summary><pre>{JSON.stringify(action.inputs.definition, null, 2)}</pre><code>{action.inputs.connection_fingerprint}</code></details>
       </> : command ? (
         <>
-          <pre className="permission-command" aria-label="命令参数">
-            {readableCommand(args.argv)}
-          </pre>
-          <p className="permission-executable">
-            实际程序：<code>{action.inputs.executable}</code>
-          </p>
+          <div className="permission-target">
+            <span>实际程序</span><code className="permission-path">{action.inputs.executable}</code>
+          </div>
           <details className="review-disclosure">
             <summary>完整原始参数</summary>
             <pre>{JSON.stringify(args.argv, null, 2)}</pre>
           </details>
-          <p className="review-note">本机执行，可按系统权限访问文件与网络。</p>
         </>
       ) : action.name.startsWith('integration_') ? (
         <>
@@ -159,9 +175,6 @@ function ActionContent({ action }: { action: PermissionAction }) {
               after={String(args.new_text ?? args.content ?? '')}
             />
           )}
-          {args.overwrite === true && (
-            <p className="review-note">允许覆盖；执行前会重新核对目标版本。</p>
-          )}
         </>
       ) : (
         <pre aria-label="动作参数">{JSON.stringify(args, null, 2)}</pre>
@@ -177,12 +190,14 @@ export function PermissionPanel({
   disabled = false,
   onDecision,
   hidePending = false,
+  inline = false,
 }: {
   run: RunView; // 本轮固定状态与实际宿主策略。
   historical?: boolean; // 历史使用当轮快照，不回查后续决定覆盖旧事实。
   disabled?: boolean; // 忙碌、归档或请求结果不明时禁止新决定。
   onDecision?: (action: ActionDecision['action']) => void; // 明确按钮事件，缺省仅供阅读。
   hidePending?: boolean; // 审批正文已在对话时，诊断保留权限与历史而不重复展示。
+  inline?: boolean; // 消息内只展示当前动作，权限策略和记录可在放大视图读取。
 }) {
   const [historyOpen, setHistoryOpen] = useState(false); // 历史按需加载，打开不会批准或启动动作。
   const [historyOffset, setHistoryOffset] = useState(0); // 每页50项，分页只读取，不复制或修改动作。
@@ -200,16 +215,22 @@ export function PermissionPanel({
     },
     [pending?.id],
   );
+  const latest = useQuery({
+    queryKey: ['permissions', run.run_id, false, 0],
+    queryFn: /* 翻页时仍使用最新记录核实当前动作，不能回退到旧的待批准快照。 */ () => getPermissions(run.run_id),
+    enabled: Boolean(pending && !historical && !hidePending),
+    refetchInterval: pending && !historical && !hidePending ? 2000 : false,
+  });
   const history = useQuery({
     queryKey: ['permissions', run.run_id, historical, historyOffset],
     queryFn: /* 仅读取审批历史，保留历史轮次绑定。 */ () =>
       getPermissions(run.run_id, historical, historyOffset),
-    enabled: historyOpen || Boolean(pending && !historical && !hidePending),
-    refetchInterval: !historical && (run.active || pending) && (historyOpen || !hidePending) ? 2000 : false,
+    enabled: historyOpen,
+    refetchInterval: !historical && (run.active || pending) && historyOpen ? 2000 : false,
   });
   const current =
     !historical && pending
-      ? history.data?.items.find(
+      ? latest.data?.items.find(
           /* 原动作批准后仍未出队时读取当前决定，禁止再次批准。 */ (item) => item.id === pending.id,
         ) || pending
       : pending;
@@ -222,7 +243,7 @@ export function PermissionPanel({
   const state = run.result.permissions;
   return (
     <section className="permission-panel" aria-label="执行权限">
-      <details className="permission-policy review-disclosure">
+      {!inline && <details className="permission-policy review-disclosure">
         <summary>
           权限 ·{' '}
           {modes.find(/* 用固定模式生成中文名称。 */ (item) => item.value === state.mode)?.label}
@@ -257,10 +278,12 @@ export function PermissionPanel({
           ).toLocaleString()}{' '}
           Token{state.spent_usage_complete && run.result.usage_complete ? '' : '（不完整）'}
         </p>
-      </details>
+      </details>}
       {pending && !hidePending && (
-        <article className="permission-request" aria-label="动作审批">
+        <article className="permission-request" aria-label="动作审批" data-waiting={actionable && !expired && !historical}>
           <ReviewHeading
+            icon={['run_command', 'verification'].includes(pending.name) ? <CodeOutlined aria-hidden />
+              : ['write_file', 'edit_file'].includes(pending.name) ? <FileTextOutlined aria-hidden /> : undefined}
             title={pending.name.startsWith('mcp_') ? '外部工具调用' : toolLabels[pending.name] || pending.name}
             status={
               historical
@@ -272,10 +295,11 @@ export function PermissionPanel({
                     : statusLabels[current!.status] || current!.status
             }
           />
-          <div className="permission-reading">
+          <div className="permission-reading" tabIndex={0} aria-label="动作内容">
             {pending.child_run_id && <p className="review-note">子任务：{run.result.subagents?.find((item) => item.run_id === pending.child_run_id)?.title || pending.child_run_id}</p>}
             <ActionContent action={pending} />
           </div>
+          <ActionRisk action={pending} />
           {expired && actionable && !historical && (
             <p className="permission-expired" role="status">
               审批已过期；请取消等待后重新发起任务。
@@ -286,25 +310,12 @@ export function PermissionPanel({
               note={
                 expired
                   ? undefined
-                  : '尚未执行 · 本次批准有效至 ' +
+                  : '仅限本次，有效至 ' +
                     new Date(pending.expires_at * 1000).toLocaleTimeString('zh-CN', {
                       hour12: false,
                     })
               }
             >
-              <Button
-                type="primary"
-                disabled={disabled || run.active || expired}
-                onClick={/* 只批准当前固定动作。 */ () => onDecision('approve')}
-              >
-                批准本次
-              </Button>
-              <Button
-                disabled={disabled || run.active}
-                onClick={/* 拒绝不调用模型寻找替代方案。 */ () => onDecision('reject')}
-              >
-                拒绝
-              </Button>
               <Button
                 type="text"
                 disabled={disabled || run.active}
@@ -312,11 +323,26 @@ export function PermissionPanel({
               >
                 取消等待
               </Button>
+              <Button
+                aria-label="拒绝"
+                disabled={disabled || run.active}
+                onClick={/* 拒绝不调用模型寻找替代方案。 */ () => onDecision('reject')}
+              >
+                拒绝
+              </Button>
+              <Button
+                type="primary"
+                icon={<CheckOutlined aria-hidden />}
+                disabled={disabled || run.active || expired}
+                onClick={/* 只批准当前固定动作。 */ () => onDecision('approve')}
+              >
+                批准本次
+              </Button>
             </ReviewFooter>
           )}
         </article>
       )}
-      <details
+      {!inline && <details
         className="permission-history review-disclosure"
         onToggle={
           /* 仅处理当前折叠块，忽略子项toggle冒泡，不触发执行。 */ (event) => {
@@ -335,6 +361,7 @@ export function PermissionPanel({
               </summary>
               <div className="permission-reading">
                 <ActionContent action={action} />
+                <ActionRisk action={action} />
               </div>
             </details>
           ),
@@ -356,7 +383,7 @@ export function PermissionPanel({
             </Button>
           </div>
         )}
-      </details>
+      </details>}
     </section>
   );
 }

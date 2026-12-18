@@ -129,6 +129,12 @@ test(
         ).status,
         403,
       );
+      // 桌面复用本机的策略目录，空环境不能借用其他工作台的标注或启用记录。
+      assert.deepEqual(await api(backend, token, "/api/lab/review-evolutions"), {
+        samples: [],
+        reports: [],
+        items: [],
+      });
       const selection = (await api(backend, token, "/api/projects/pick", {}))
         .selection;
       const project = await api(backend, token, "/api/projects", {

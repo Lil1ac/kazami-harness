@@ -58,8 +58,9 @@ api_key_env = "HARNESS_TEST_OTHER_KEY"
     assert not records.exists()
 
 
-def test_custom_provider_cli_uses_toml_and_real_loopback_stream(tmp_path: Path):
-    """启动本机合成端点，由真实 CLI 读取 TOML 并发送免密流式请求。"""
+@pytest.mark.parametrize("model", ["loopback-model", "loopback-other"])
+def test_custom_provider_cli_uses_toml_and_real_loopback_stream(tmp_path: Path, model: str):
+    """在 tmp_path 启动本机端点，用真实 CLI 核对 model 选择与同模型生成参数继承；不调用外部服务。"""
     requests: list[tuple[str, str | None, dict]] = []  # 收集接口路径、认证头和请求体。
 
     class CompatibleHandler(BaseHTTPRequestHandler):
@@ -91,8 +92,12 @@ base_url = "http://localhost:{server.server_port}/v1/"
 default_model = "loopback-model"
 models = ["loopback-other"]
 auth = "none"
+[generation]
+thinking = "enabled"
+reasoning_effort = "high"
+top_p = 0.95
 ''', encoding="utf-8")
-            result = invoke("run", "--provider", "custom-loopback", "--model", "loopback-other", "--task", "离线连通测试",
+            result = invoke("run", "--provider", "custom-loopback", "--model", model, "--task", "离线连通测试",
                             "--workspace", tmp_path, "--config", config, "--runs-dir", tmp_path / "records", "--json")
             assert result.returncode == 3, result.stderr  # 没有独立验收器时，CLI 用 3 表示执行完成但未验收。
             summary = json.loads(result.stdout)
@@ -100,7 +105,11 @@ auth = "none"
             assert len(requests) == 1
             path, auth, body = requests[0]
             assert path == "/v1/chat/completions" and auth is None
-            assert body["model"] == "loopback-other" and body["stream"] is True
+            assert body["model"] == model and body["stream"] is True
+            if model == "loopback-model":
+                assert body["thinking"] == {"type": "enabled"} and body["reasoning_effort"] == "high" and body["top_p"] == .95
+            else:
+                assert not {"thinking", "reasoning_effort", "top_p"}.intersection(body)
         finally:
             server.shutdown()
             thread.join(timeout=5)
@@ -182,7 +191,7 @@ def test_cli_execution_and_history_preserve_unverified_answer(tmp_path: Path, mo
 
 
 def test_unknown_tool_fails_before_creating_run(tmp_path: Path):
-    """验证配置包含未识别工具名时，在创建运行记录前报错。"""
+    """当工具不在当前 Profile 内，在创建运行记录前返回可操作的组合提示。"""
     config = tmp_path / "unsupported.toml"
     config.write_text('tools = ["read_file", "unknown_tool"]\n', encoding="utf-8")
     env = os.environ.copy()
@@ -190,7 +199,7 @@ def test_unknown_tool_fails_before_creating_run(tmp_path: Path):
     records = tmp_path / "records"
     result = invoke("run", "--task", "测试", "--workspace", tmp_path, "--config", config, "--runs-dir", records, env=env)
     assert result.returncode == 2
-    assert "运行配置" in result.stderr
+    assert "当前 Profile 的可配置工具" in result.stderr
     assert not records.exists()
 
 

@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { ConfigDraftProvider, useConfigDraft } from '../config';
 import { getRun, getTasks, createFollowup, getPermissions } from '../api';
-import { makeRun, makeJob, jobRuns } from '../test/fixtures';
+import { makeRun, makeJob, jobRuns, options } from '../test/fixtures';
 import type { ConversationView, RunView } from '../types';
 import { useConversationSend } from './useConversationSend';
 
@@ -70,7 +70,7 @@ function setup(run = makeRun({ config: { ...makeRun().config, skills: ['current-
         latest,
       }: {
         latest: RunView;
-      }) => useConversationSend('run-a', latest, conversation(latest.run_id), confirmed),
+      }) => useConversationSend('run-a', latest, conversation(latest.run_id), confirmed, [], options.model_providers),
       { wrapper: Wrapper, initialProps: { latest: run } },
     ),
   };
@@ -90,6 +90,25 @@ beforeEach(
     sessionStorage.clear();
   },
 );
+
+it('普通续轮发送修订后的工单，网络重试仍沿用同一条件编号和请求', async () => {
+  // 失败时不能在重新发送过程中重新生成条件编号，服务端以原始请求判定幂等。
+  const draft = { verification_mode: 'strict' as const, actual: '失败', expected: '显示中文', steps: '', affected_version: '2.7', constraints: '保持只读',
+    criteria: [{ id: 'c1', text: '只读字段', checks: ['编码', '权限'] }] };
+  const run = makeRun({ issue: { ...draft, id: 'issue-id', revision: 1, description: '原文', commands: {}, timeout_seconds: 30 } });
+  vi.mocked(createFollowup).mockRejectedValue(new Error('请求结果未知'));
+  const { result } = setup(run);
+  act(/* 明确编辑工单和消息。 */ () => {
+    result.current.setText('补充验收要求');
+    result.current.reviseIssue({ ...draft, steps: '打开后台', constraints: '仅调整显示' });
+  });
+  act(/* 发送当前工单版本。 */ () => result.current.send());
+  await waitFor(/* 未知结果再次确认。 */ () => expect(result.current.confirming).toBe(true));
+  const original = vi.mocked(createFollowup).mock.calls[0];
+  expect(original[1].issue).toEqual({ ...draft, steps: '打开后台', constraints: '仅调整显示' });
+  act(/* 重试原请求。 */ () => result.current.send());
+  await waitFor(/* 重试请求必须完全一致。 */ () => expect(vi.mocked(createFollowup).mock.calls[1]).toEqual(original));
+});
 
 it('续轮选择默认继承当前真实配置，清空覆盖不会恢复旧首轮草稿', async () => {
   // 当前已选技能具有优先级；其余显式预算覆盖仍然有效。
@@ -115,6 +134,23 @@ it('续轮选择默认继承当前真实配置，清空覆盖不会恢复旧首�
     skills: [],
     limits: { max_model_turns: 7 },
   });
+});
+
+it('清除续轮角色覆盖后沿用父轮主模型，只提交有效端点版本', async () => {
+  // 用户可去除旧审阅端点的绑定，主模型与其余继承状态保持由服务端解析。
+  const run = makeRun({ config: { ...makeRun().config, role_models: { review: { provider: 'custom-secondary', requested_model: 'fixture-review' } } } });
+  vi.mocked(createFollowup).mockRejectedValue(Object.assign(new Error('离线验证'), { status: 400 }));
+  const { result } = setup(run);
+  act(/* 清除独立角色，随后按普通消息发送。 */ () => {
+    result.current.setRoleModel('review');
+    result.current.setText('使用主模型审阅');
+  });
+  act(/* 表单确认前不调用远端。 */ () => result.current.send());
+  await waitFor(/* 检查真实 HTTP 边界中的角色覆盖与主端点版本。 */ () => expect(createFollowup).toHaveBeenCalledOnce());
+  const request = vi.mocked(createFollowup).mock.calls[0][1];
+  expect(request.config?.role_models).toEqual({});
+  expect(request.config?.provider).toBeUndefined();
+  expect(request.model_versions).toEqual({ 'custom-fixture': 'a'.repeat(64) });
 });
 
 it('动作批准绑定原指纹，连续点击防重且网络重试不夹带设置', async () => {

@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from agent_harness.execution.scheduling import capacity
 from agent_harness.providers.base import ModelClient, ModelResponse, ModelError
-from agent_harness.providers.chat import ChatCompletionsClient
+from agent_harness.providers.connection import connection_observer
 from agent_harness.runtime.handoff import recheck_verified_handoff_request, start_verified_root_handoff
 
 if TYPE_CHECKING:
@@ -66,7 +66,7 @@ async def request_model(context: "RunContext", client: ModelClient, messages: li
 
     guard = context.model_request_guard
     run_id = str(context.manifest.run_id)
-    tracks_attempts = isinstance(client, ChatCompletionsClient) and client.tracks_http_attempts
+    tracks_attempts = getattr(client, "tracks_http_attempts", False) is True
 
     def check_deadline() -> None:
         """超过所属 Run 的绝对截止时间时拒绝新请求，返回 None 表示仍可发送。"""
@@ -97,6 +97,15 @@ async def request_model(context: "RunContext", client: ModelClient, messages: li
             elif guard is not None:
                 guard.release_not_sent(run_id, turn, code)
 
+        def reconnected(number: int, failure: str) -> None:
+            """记录本次 HTTP 请求的额外建连序号 number 和故障类型 failure，不重复消费模型或请求额度。"""
+            check_deadline()
+            context.result.connect_retries += 1
+            if context.budget_parent is not None:
+                context.budget_parent.result.connect_retries += 1
+            context.emit("model_connect_retry", {"model_turn": turn, "retry": number, "exception_type": failure})
+
+        observer = connection_observer.set(reconnected)
         try:
             context.consume("model")
             context.request_turn = turn
@@ -105,6 +114,10 @@ async def request_model(context: "RunContext", client: ModelClient, messages: li
                 "model_turn": turn, "provider": context.manifest.config.provider,
                 "requested_model": context.manifest.config.requested_model,
                 "message_count": len(messages), "purpose": purpose,
+                # 摘要和旁路复核没有执行决策点，不能消耗或伪造收尾建议的触发机会。
+                "remaining_tools": context.available("tool_calls") if purpose == "execution" else None,
+                "intervenable": purpose == "execution" and bool(tools) and context.manifest.delegation is None,
+                "guidance_applied": purpose == "execution" and context.guidance_turn == turn,
                 **({"input_check_seq": input_check_seq} if input_check_seq is not None else {}),
             })
             check_deadline()  # 同步保存账本和事件也消耗截止时间。
@@ -125,6 +138,7 @@ async def request_model(context: "RunContext", client: ModelClient, messages: li
             settle_error(None, None, "model_interrupted")
             raise
         finally:
+            connection_observer.reset(observer)
             REQUEST_CONTEXT.reset(token)
 
         # 在归还模型槽位前核销已收到的回执，之后的工具取消不会改写本轮计量。
@@ -154,8 +168,15 @@ async def execute_model(session: "Session") -> ModelResponse:
             raise RuntimeError("模型输入尚未投影")
         turn.input = session.builder.freeze_projection(turn.input, context.result.model_turns + 1,
                                                        allow_tools=not turn.handoff)
+        if context.manifest.task.guidance:
+            from agent_harness.runtime.input_steps import apply_guidance
+            apply_guidance(session)
         phase = "handoff" if turn.handoff else "execution"
-        context.emit("context_checked", {**turn.input.check.model_dump(mode="json"), "phase": phase})
+        evidence = {**turn.input.check.model_dump(mode="json"), "phase": phase}
+        if context.manifest.task.issue:
+            from agent_harness.evaluation.diagnostics import observed_conditions
+            evidence["conditions"] = observed_conditions(context.manifest.task.issue, turn.input.messages)
+        context.emit("context_checked", evidence)
         return context.event_count
 
     input_check_seq = check_input()
@@ -177,7 +198,8 @@ async def execute_model(session: "Session") -> ModelResponse:
             raise AgentStopped("limit_exceeded", reason)
     if context.available("model_turns") <= 0:
         raise AgentStopped("limit_exceeded", "max_model_turns")
-    session.builder.memory.record_use(context.result.model_turns + 1, turn.input.messages)
+    if session.builder.memory is not None:
+        session.builder.memory.record_use(context.result.model_turns + 1, turn.input.messages)
     verified_handoff = turn.handoff and (turn.root_handoff_facts or {}).get("public_self_test") is not None
     return await request_model(context, session.client, turn.input.messages, turn.input.tools, "execution",
                                input_check_seq=input_check_seq,

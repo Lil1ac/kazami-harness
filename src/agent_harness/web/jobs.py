@@ -12,16 +12,22 @@ from agent_harness.storage.sessions import payload_digest, SessionError
 from agent_harness.storage.runs import RunStore, StorageError
 from agent_harness.work.tasks import WorkStore, TaskError, ExecutionLease, encode, now
 from agent_harness.web.schemas import CreateRunRequest, FollowupRequest
+from agent_harness.web.conversations import requires_original_composition
+from agent_harness.composition import check_snapshot, resolve
+from agent_harness.kernel import CompositionError
 from agent_harness.web.file_references import FileReferenceSource, check_reference_budget
 from agent_harness.config import load_config, prepare_task, ConfigurationError
 from agent_harness.projects import ProjectError
-from agent_harness.schemas import RunManifest
+from agent_harness.schemas import RunConfig, RunManifest
 from agent_harness.runtime.runner import validate_execution, validate_auto_repair
+from agent_harness.runtime.control import ControlStore
 from agent_harness.work.planning import continue_planning, planning_from_history
 from agent_harness.execution.python import prepare_python_execution, PythonExecutionError
 from agent_harness.permissions.store import PermissionStore
 from agent_harness.execution.scheduling import resources, host_limits
 from agent_harness.web.recovery import CrashRecovery
+from agent_harness.web.project_catalog import project_config
+from agent_harness.web.issues import freeze_issue
 
 
 def directory_identity(path: Path) -> list[int]:
@@ -38,7 +44,9 @@ def directory_identity(path: Path) -> list[int]:
 def source_policy(source) -> dict:
     """固定宿主登记 source 的解释器、源码范围及公开测试设置，返回可比较快照，不含密钥。"""
     return {"python_executable": source.python_executable, "python_paths": source.python_paths,
-            "test_argv": getattr(source, "test_argv", []), "test_timeout_seconds": getattr(source, "test_timeout_seconds", None)}
+            "test_argv": getattr(source, "test_argv", []), "test_timeout_seconds": getattr(source, "test_timeout_seconds", None),
+            "issue_commands_digest": payload_digest(getattr(source, "issue_argv", {})),
+            "search_provider": getattr(source, "search_provider", None)}
 
 
 class JobRequest(DataModel):
@@ -61,7 +69,9 @@ class JobQueue:
         self.executing: dict[str, asyncio.Task] = {}  # 已认领作业的执行句柄，单项取消不影响其他项目。
         self.wake = asyncio.Event()  # 新请求、资源释放或人工核对后唤醒调度。
         self.auto_resume = self.settings()  # 启动时只自动调度已授权且尚未开始的请求。
-        self.paused = not self.auto_resume and any(job["status"] in {"queued", "preparing", "running", "needs_review"} for job in self.list())  # 默认仍需明确恢复。
+        # 已经终止的待核对作业由资源租约单独阻塞；没有遗留活动或排队任务时，
+        # 复核后的首条新消息无需再去后台手动恢复空队列。
+        self.paused = not self.auto_resume and any(job["status"] in {"queued", "preparing", "running"} for job in self.list())
         self.closed = False  # 正在退出时停止出队。
         self._ready: dict[str, asyncio.Event] = {}  # 新提交首项建立 Run 前的响应同步。
         self.recovery = CrashRecovery(self)  # 中断核对和接续仍占用现有调度槽及资源。
@@ -94,6 +104,8 @@ class JobQueue:
     def scope(self, job: dict) -> dict:
         """按 job 实际来源计算资源；集成额外占来源仓库和内部串行通道，避免共享集成控制器串线。"""
         if job.get("kind") == "memory_consolidation":
+            if self.manager.memory_jobs is None:
+                raise TaskError("plugin_unavailable", "当前宿主未启用登记此作业的项目记忆插件。")
             return self.manager.memory_jobs.scope(job)
         paths = [Path(job["source_path"])]
         if job.get("kind") == "integration":
@@ -122,9 +134,12 @@ class JobQueue:
 
     def public(self, job: dict, db=None) -> dict:
         """返回 job 可展示字段；排除固定内部提交参数，保留归属、结果和错误。"""
-        value = {key: value for key, value in job.items() if key not in {"payload", "digest", "memory_policy", "resources", "automation_stop_requested", "model_versions",
+        value = {key: value for key, value in job.items() if key not in {"payload", "digest", "memory_policy", "resources", "automation_stop_requested", "model_versions", "model_config", "composition",
                  "memory_draft", "memory_config", "memory_run_ids", "memory_scope", "memory_cutoff",
                  "recovery_observed_at", "recovery_revision", "recovery_phase", "stop_requested"}}
+        if job.get("guidance"):
+            # 面向列表仅公开版本身份；私有快照保留在入队记录和运行清单中。
+            value["guidance"] = {k: job["guidance"][k] for k in ("epoch", "digest", "evolution")}
         if job.get("kind") == "memory_consolidation":
             result = job.get("memory_draft") or {}
             value.update(memory_state=job.get("memory_review_state") or result.get("state", job["status"]), memory_usage=result.get("usage", {}),
@@ -147,6 +162,11 @@ class JobQueue:
                 if record["state"] in {"trashed", "purging", "purged"}:
                     return {key: value for key, value in {**value, "title": "已删除对话", "project_id": "", "project_label": "已删除对话", "assigned_project": None, "source_path": None, "error": None}.items() if key not in {"source_policy", "workspace_identity"}}
                 value.update(conversation_title=record["title_override"] or record["default_title"], assigned_project=self.manager.management.project(record))
+        # 工单和作业在同一事务接纳。即使还未创建运行，也能凭权威编号返回工单跟进。
+        if issue := job.get("payload", {}).get("issue_snapshot"):
+            value["issue_id"] = issue["id"]
+        elif job.get("kind") == "issue_validation":
+            value["issue_id"] = job["payload"]["issue_id"]
         return value
 
     def save(self, job: dict, db=None) -> None:
@@ -156,8 +176,16 @@ class JobQueue:
                 self.save(job, connection)
             return
         existing = db.execute("SELECT body FROM jobs WHERE id=?", (job["id"],)).fetchone()
+        if existing is None and getattr(self.manager, "worker", None):
+            job.update(worker_id=self.manager.worker.name, sandbox_image=self.manager.worker.sandbox.image)
         if existing is not None and json.loads(existing[0]).get("stop_requested"):
             job["stop_requested"] = True  # 持久停止意图不能被正在收尾的内存副本覆盖。
+        if job.get("kind") == "evaluation" and job["status"] in {"cancelled", "failed", "needs_review"}:
+            self.manager.lab.reconcile(db, job)
+        if job["status"] in {"failed", "completed", "waiting_input", "needs_review", "cancelled"} and hasattr(self.manager, "forge"):
+            self.manager.forge.notify_run(db, job)
+        if job.get("kind") == "issue_validation" and job["status"] in {"cancelled", "failed", "needs_review"}:
+            self.manager.issues.save_failure(db, job)
         db.execute("INSERT OR REPLACE INTO jobs VALUES (?,?)", (job["id"], encode(job)))
         self.store.event(db, job.get("session_id") or job["id"], {"type": "job_updated", "job": self.public(job, db)})
 
@@ -215,12 +243,29 @@ class JobQueue:
                 continue
             if job.get("recovery_phase") == "claimed" and self._restore_unstarted_recovery(job):
                 continue
+            if job.get("kind") == "evaluation":
+                job.update(status="failed", error_code="evaluation_interrupted", error="宿主中断，请在实验中核对。", finished_at=now())
+                self.save(job)
+                continue
+            if job.get("kind") == "forge":
+                job.update(status="failed", error_code="forge_interrupted",
+                           error="远端作业中断，请在工单中核对发布回执或重新同步。", finished_at=now())
+                self.save(job)
+                continue
+            if job.get("kind") == "issue_validation":
+                job.update(status="needs_review", error="宿主中断，检查进程及已留存回执需要核对，未自动重放。",
+                           error_code="issue_interrupted")
+                self.save(job)
+                continue
             if job.get("kind") == "integration":
                 self.manager.integrations.reconcile_job(job)
                 self.save(job)
                 continue
             if job.get("kind") == "memory_consolidation":
-                self.manager.memory_jobs.reconcile(job)
+                if self.manager.memory_jobs is None:
+                    job.update(status="needs_review", error="处理上次作业的记忆插件已停用，请核对该作业。")
+                else:
+                    self.manager.memory_jobs.reconcile(job)
                 self.save(job)
                 continue
             try:
@@ -263,15 +308,23 @@ class JobQueue:
             self.save(job, db)
         return True
 
-    async def enqueue(self, request: JobRequest, *, automation: dict | None = None, wait_started: bool = True) -> dict:
-        """持久接纳request并返回作业；automation仅宿主注入，wait_started=False不等待准备。
+    async def enqueue(self, request: JobRequest, *, automation: dict | None = None, wait_started: bool = True, ci: dict | None = None,
+                      route=None, intake: dict | None = None, repair_authority: str | None = None) -> dict:
+        """持久接纳 request 并返回作业，automation 仅宿主注入。工单提交后直接返回绑定回执。
 
-        自动化触发和新作业在同一事务关联；HTTP请求不能提供automation内部来源字段。
+        wait_started 只控制普通会话是否等待准备，默认等到首个可观察状态，传 False 立即返回。
+
+        自动化触发和新作业在同一事务关联；ci 为宿主核对的远端失败证据，HTTP 请求不可指定。
+        intake 是已冻结的自动接单意图，只有宿主调度器可提供。
+        repair_authority 仅供人工验收后的自动返修，值为接手版本，None 表示不使用这条授权。
+        route 是宿主内部的工单投递对象，非空时在绑定作业前于同一事务核对目标并记录回执。
         """
         if self.closed or self.manager._closing:
             raise TaskError("service_closing", "服务正在关闭。")
         if (request.create is None) == (request.followup is None) or (request.followup is not None and request.parent_run_id is None) or (request.create is not None and request.parent_run_id is not None):
             raise TaskError("job_invalid", "首次和追加运行参数必须二选一。")
+        if getattr(self.manager, "worker", None):
+            self.manager.worker.validate_request(request)
         payload = request.model_dump(mode="json")
         if request.create is not None:
             payload["create"]["config"] = request.create.config.model_dump(mode="json", exclude_none=True, exclude_unset=True)
@@ -327,13 +380,20 @@ class JobQueue:
             source_path = str(selected.path.resolve())
             overrides = self.manager.run_config.model_dump(mode="json", include={"provider", "requested_model", "role_models", "tools", "limits", "context", "memory", "skills", "auto_repair", "permission_mode"})
             patch = payload["create"]["config"]
+            standard = request.create.issue and request.create.issue.verification_mode == "standard"
+            if standard and patch.get("auto_repair") is None:
+                # 仅本次普通修复的公开回归使用自动返修，不授予后续严格验收或 CI 的无人值守权限。
+                overrides["auto_repair"] = True
             for section in ("limits", "context", "memory"):
                 overrides[section].update(patch.get(section) or {})
             overrides.update({key: value for key, value in patch.items() if key not in {"limits", "context", "memory"} and value is not None})
             payload["create"]["config"] = {**overrides, "memory": {key: overrides["memory"][key] for key in ("use", "capture")}}
             config_data = self.manager.run_config.model_dump(mode="python")
             config_data.update(overrides)
-            config = load_config(overrides=config_data)
+            config = project_config(load_config(overrides=config_data).inherit_generation(self.manager.run_config), selected)
+            if automation is not None:
+                approved = self.manager.automations.read(automation["rule_id"])["environment"]["config"]
+                config = config.inherit_generation(RunConfig.model_validate_json(encode(approved)))
             self.manager.check_model_versions(config.model_versions())
             if request.create.model_versions is not None and request.create.model_versions != config.model_versions():
                 raise TaskError("model_provider_changed", "模型连接已变更，请刷新后重新提交。")
@@ -343,9 +403,17 @@ class JobQueue:
                 if verifier is None:
                     raise TaskError("unknown_verifier", "请选择已登记的验收器。")
             task = prepare_task(request.create.prompt, selected.path, verifier, config.limits.verifier_timeout_seconds, python_paths=selected.python_paths, python_executable=selected.python_executable)
+            if request.create.issue is not None:
+                previous = self.manager.issue_book.initial(request.create, selected)
+                issue = freeze_issue(request.create.issue, selected, task.prompt, previous)
+                if previous:
+                    payload["issue_context"] = self.manager.issue_book.context(previous.id)
+                payload["issue_snapshot"] = issue.model_dump(mode="json")
+                task = task.model_copy(update={"issue": issue, "issue_context": payload.get("issue_context", "")})
+                check_reference_budget(task, config.context.max_input_bytes)
             manifest = RunManifest(run_id=uuid4(), task=task, config=config)
             validate_execution(manifest, self.manager.api_key(config))
-            if config.auto_repair and not getattr(selected, "test_argv", None):
+            if config.auto_repair and not standard and not getattr(selected, "test_argv", None):
                 validate_auto_repair(manifest)
             commit = None  # 原目录不绑定 Git 提交，引用按真实文件版本固定。
             if request.create.execution_mode == "isolated":
@@ -359,38 +427,86 @@ class JobQueue:
                 check_reference_budget(task.model_copy(update={"file_references": snapshots}), config.context.max_input_bytes)
                 payload["file_reference_snapshots"] = [item.model_dump(mode="json") for item in snapshots]
         else:
-            config = parent.manifest.config
-            self.manager.check_model_versions(config.model_versions())
+            config = self.manager.conversations.resolve_models(parent, request.followup)
+            if requires_original_composition(request.followup):
+                self.check_composition(parent.manifest.composition, config)
+            validate_execution(parent.manifest.model_copy(update={"config": config}), self.manager.api_key(config))
             source_path = str(parent.manifest.task.workspace)
             identity = directory_identity(parent.manifest.task.workspace)
-            selected = next(item for item in [*self.manager.catalog.project_presets(), *self.manager.catalog.workspace_presets()] if item.id == parent.manifest.origin.preset_id)
+            projects, workspaces, _ = self.manager.catalog.snapshot()
+            selected = next((item for item in [*projects, *workspaces] if item.id == parent.manifest.origin.preset_id), None)
+            if selected is None:
+                raise TaskError("unknown_workspace", "原项目已不在登记列表中，请重新打开项目。")
+            issue = parent.manifest.task.issue
+            repair = request.followup.repair_version
+            if repair is not None and (not issue or request.followup.issue or request.followup.resume
+                                       or request.followup.action_decision or request.followup.decision):
+                raise TaskError("repair_invalid", "返修必须沿用原工单和已确认的执行状态。")
+            if request.followup.issue is not None:
+                if issue is None or parent.interrupted:
+                    raise TaskError("issue_revision_invalid", "请在现有工单正常结束后修订验收条件。")
+                if issue.verification_mode == "strict" and request.followup.issue.verification_mode != "strict":
+                    raise TaskError("issue_mode", "已启动的严格工单不能降级为普通修复。")
+                issue = freeze_issue(request.followup.issue, selected, issue.description, issue)
+            if issue is not None:
+                payload["issue_snapshot"] = issue.model_dump(mode="json")
+                review = self.manager.issues.read(request.parent_run_id)
+                spent = self.manager.issue_book.spent(self.manager.issue_book.get(issue.id))
+                if (request.followup.action_decision or request.followup.resume) and parent.result:
+                    # 审批与暂停恢复携带本段累计次数，前序消耗中剔除这一份以免重复扣减。
+                    payload["inherited_repairs"] = parent.result.repair_attempts
+                    spent = max(0, spent - parent.result.repair_attempts)
+                if repair is not None:
+                    if (review["version"] != repair or not (review.get("repair") or {}).get("eligible")
+                            or spent >= issue.repair_limit or review["decision"] in {"approve", "defer"}):
+                        raise TaskError("repair_invalid", "当前失败不适合自动返修或预算已用完。")
+                    self.manager.issues._authorize(self.manager.get_run(request.parent_run_id))
+                    payload["issue_feedback"] = "根据已核对的失败断言返修，保留其他通过行为。"
+                if ci and (spent >= issue.repair_limit or ci["run"] != str(request.parent_run_id) or str(issue.id) != ci["issue"]):
+                    raise TaskError("forge_budget", "返修预算已用完或原运行已变化，请人工接手。")
+                payload["issue_repair_spent"] = spent + int(repair is not None or ci is not None)
+                payload["issue_context"] = self.manager.issue_book.context(issue.id, review)
+                if review["decision"] == "return" and not (request.followup.resume or request.followup.action_decision or request.followup.decision):
+                    payload["issue_feedback"] = review["note"]
             try:
                 prepare_python_execution(parent.manifest.task.workspace, selected.python_paths, python_executable=selected.python_executable)
             except PythonExecutionError as error:
                 raise SessionError('invalid_run', str(error)) from None  # 已知无效配置在入队前拒绝，允许更正后用新请求重试。
-            if request.followup.file_references:
-                source = FileReferenceSource(self.manager, parent.manifest.task.workspace, str(request.parent_run_id))
-                snapshots = await asyncio.to_thread(source.freeze, request.followup.file_references)
+            if request.followup.file_references or issue:
+                snapshots = []
+                if request.followup.file_references:
+                    source = FileReferenceSource(self.manager, parent.manifest.task.workspace, str(request.parent_run_id))
+                    snapshots = await asyncio.to_thread(source.freeze, request.followup.file_references)
                 try:
                     policy = ContextPolicy.model_validate({**config.context.model_dump(), **(request.followup.config.context or {})})
                 except ValidationError:
                     raise TaskError("invalid_run", "本轮上下文预算配置无效。") from None
-                task = parent.manifest.task.model_copy(update={"prompt": request.followup.prompt.strip(), "file_references": snapshots})
+                task = parent.manifest.task.model_copy(update={
+                    "prompt": request.followup.prompt.strip(), "file_references": snapshots,
+                    "issue": issue, "issue_feedback": payload.get("issue_feedback", ""),
+                      "issue_context": payload.get("issue_context", ""),
+                })
                 check_reference_budget(task, policy.max_input_bytes)
                 payload["file_reference_snapshots"] = [item.model_dump(mode="json") for item in snapshots]
         if session:
             # Runner 已落盘结束、队列回调尚未执行的短窗口内，先对账旧作业再接纳续轮。
             for previous in self.list():
-                if previous.get('kind') != 'integration' and previous['session_id'] == session and previous['status'] == 'running' and UUID(previous['run_id']) not in self.manager.active_run_ids:
+                if previous.get('kind') not in {'integration', 'issue_validation', 'forge', 'evaluation'} and previous['session_id'] == session and previous['status'] == 'running' and UUID(previous['run_id']) not in self.manager.active_run_ids:
                     history = RunStore.read(self.manager.runs_root, previous['run_id'])
                     if history.result is not None:
                         self.finish(previous, history.result)
+        title = (request.create.prompt if request.create else request.followup.prompt)[:200]
+        if request.create and request.create.issue:
+            title = request.create.issue.title
         job = {"id": identifier, "status": "queued", "run_id": str(uuid4()), "session_id": session,
-               "title": (request.create.prompt if request.create else request.followup.prompt)[:200], "project_id": request.create.project_id or request.create.workspace_id if request.create else parent.manifest.origin.preset_id,
+               "title": title, "project_id": request.create.project_id or request.create.workspace_id if request.create else parent.manifest.origin.preset_id,
                "created_at": now(), "payload": payload, "digest": digest, "source_path": source_path, "workspace_identity": identity,
-               "model_versions": config.model_versions(),
+               "model_versions": config.model_versions(), "composition": resolve(config).snapshot(),
+               "model_config": config.freeze_models().model_dump(mode="json", include={"provider", "requested_model", "role_models", "custom_providers", "generation"}),  # 模型、采样参数及公开连接在接纳时冻结；凭据在执行时单独取得。
                "memory_policy": config.memory.model_dump() if request.create is not None else {**parent.manifest.config.memory.model_dump(), **(request.followup.config.memory.model_dump(exclude_unset=True) if request.followup.config.memory else {})},
                "project_label": selected.label, "source_policy": source_policy(selected), "error": None, "validation_status": "unverified", "execution_status": None}
+        if getattr(self.manager, "worker", None):
+            job.update(worker_id=self.manager.worker.name, sandbox_image=self.manager.worker.sandbox.image)
         job["resources"] = self.scope(job)  # 接纳时冻结仓库及共享资源身份，排队期间不可悄然换源。
         if automation is not None:
             job["automation"] = automation
@@ -414,13 +530,38 @@ class JobQueue:
                 PermissionStore(self.manager.runs_root).decide(request.followup.action_decision, str(request.parent_run_id), identifier, db)
             if automation is not None:
                 self.manager.automations.bind_job(db, job, automation)
+            if intake:
+                from agent_harness.forge.orders import bind
+                bind(self.manager.forge, db, job, intake)
+            if ci:
+                from agent_harness.forge.sync import guard
+                guard(self.manager.forge, db, ci)
+                job["ci"] = ci  # 由宿主注入，禁止客户端伪造跨工单证据。
+            if route is not None:
+                route.record(self.manager, db, job["run_id"], session or job["run_id"])
+            if payload.get("issue_snapshot"):
+                from agent_harness.evaluation.evolution.state import active_stamp
+                # 首次入队才领取项目策略。返修、补充消息、审批与暂停恢复均沿用工单的原始快照。
+                if request.followup is not None:
+                    original = parent.manifest.task.guidance
+                    job["guidance"] = original.model_dump(mode="json") if original else None
+                else:
+                    job["guidance"] = active_stamp(db, job["project_id"], selected.path)
+            if repair_authority is not None:
+                job["repair_authority"] = repair_authority
+            self.manager.issue_book.bind(db, job)
             db.execute("INSERT INTO jobs VALUES (?,?)", (identifier, encode(job)))
             self.store.event(db, session or identifier, {"type": "job_updated", "job": self.public(job, db)})
-        self._ready[identifier] = asyncio.Event()
+        # 工单和作业已有同事务写入的稳定编号，立即返回，避免 Git 工作树和修前检查阻塞建单请求。
+        wait = wait_started and not self.paused and not payload.get("issue_snapshot")
+        if wait:
+            self._ready[identifier] = asyncio.Event()
         self.kick()
-        if not self.paused and wait_started:
-            await self._ready[identifier].wait()
-        self._ready.pop(identifier, None)  # HTTP 已获得首次状态，后续变化通过持久事件和查询观察。
+        if wait:
+            try:
+                await self._ready[identifier].wait()
+            finally:
+                self._ready.pop(identifier, None)
         return self.public(self.get(identifier))
 
     def kick(self) -> None:
@@ -477,7 +618,7 @@ class JobQueue:
             candidates = [job for job in reversed(self.list()) if job["status"] == "queued"]
             candidates.sort(key=lambda job: job.get("kind") == "memory_consolidation")  # 有前台作业时优先分配运行槽。
             if not candidates and not self.executing:
-                if self.manager.memory_jobs.idle():
+                if self.manager.memory_jobs is not None and self.manager.memory_jobs.idle():
                     continue
                 return
             for job in candidates:
@@ -496,7 +637,7 @@ class JobQueue:
                         if self.scope(job) != scope:
                             raise TaskError("job_source_changed", "排队期间仓库或共享资源身份发生变化，请重新提交。")
                         job["resources"] = scope
-                        independent = job.get("kind") in {"integration", "memory_consolidation"}
+                        independent = job.get("kind") in {"integration", "memory_consolidation", "issue_validation", "forge", "evaluation"}
                         run_id = None if independent else job["run_id"]
                         # 首轮的会话编号就是预分配的 Run ID，租约在建立工作树前即绑定该会话。
                         self.manager.coordinator.acquire(job["id"], scope, job.get("session_id") or run_id, run_id, job)
@@ -520,10 +661,37 @@ class JobQueue:
             except TimeoutError:
                 pass
 
+    def guard_launch(self, job: dict) -> None:
+        """在耗时的 Git 准备结束、会话正式启动前，复核 job 的本地授权。遇到撤销由调用方回收工作树。"""
+        repair = (job["payload"].get("followup") or {}).get("repair_version")
+        if not (job.get("intake") or job.get("ci") or repair is not None):
+            return
+        with self.store.transaction() as db:
+            if job.get("intake"):
+                from agent_harness.forge.orders import guard
+                from agent_harness.forge.store import get
+                order = get(db, "intake_orders", job["intake"], True)
+                guard(self.manager.forge, db, order)
+                if order.get("job") != job["id"] or order["stage"] != "queued":
+                    raise TaskError("intake_changed", "自动处理授权已失效。")
+            if job.get("ci"):
+                from agent_harness.forge.sync import guard
+                guard(self.manager.forge, db, job["ci"])
+                if job["ci"].get("rule") and not self.manager.issue_book.preset(job["project_id"]).issue_auto_repair:
+                    raise TaskError("forge_revoked", "项目已关闭自动返修。")
+            if repair is not None:
+                self.manager.issue_book.guard_repair(db, job)
+
     async def run_one(self, job: dict) -> None:
         """执行已认领 job 并固定结果；只释放本作业资源，未知动作不重放、不暂停其他项目。"""
+        from agent_harness.execution.containers import active_sandbox
+        worker = getattr(self.manager, "worker", None)
+        box = active_sandbox.set(worker.sandbox if worker else None)
         token = host_limits.set(self.manager.coordinator.limits)
         try:
+            if worker and (job.get("worker_id") != worker.name or job.get("sandbox_image") != worker.sandbox.image
+                           or job.get("project_id") not in worker.projects):
+                raise TaskError("worker_scope", "作业所属节点、登记项目或隔离镜像已变化。")
             if self.closed:
                 if job.get("recovery_from"):
                     job.update(status="needs_review", error="接续尚未建立，请核对工作区。")
@@ -533,12 +701,32 @@ class JobQueue:
                 return
             if job.get("session_id"):
                 self.manager.management.require_active(job["session_id"])
+            if job.get("kind") == "evaluation":
+                await self.manager.lab.run_job(job)
+                return
+            if job.get("kind") == "forge":
+                await self.manager.forge.run(job)
+                return
             if job.get("kind") == "integration":
                 await self.manager.integrations.run_job(job)
                 return
+            if job.get("kind") == "issue_validation":
+                await self.manager.issues.run_job(job)
+                return
             if job.get("kind") == "memory_consolidation":
+                if self.manager.memory_jobs is None:
+                    raise TaskError("plugin_unavailable", "当前宿主无法执行已停用插件的整理作业。")
                 await self.manager.memory_jobs.run(job)
                 return
+            if job.get("intake"):
+                from agent_harness.forge.orders import validate_start
+                await validate_start(self.manager.forge, job)
+            if job.get("ci"):
+                from agent_harness.forge.sync import validate_start
+                await validate_start(self.manager.forge, job["ci"])
+            if (job["payload"].get("followup") or {}).get("repair_version") is not None:
+                with self.store.transaction() as db:
+                    self.manager.issue_book.guard_repair(db, job)
             self.manager.check_model_versions(job.get("model_versions", {}))
             if job.get("automation") and job["payload"].get("create") is not None:
                 self.manager.automations.validate_start(job["automation"])
@@ -548,10 +736,19 @@ class JobQueue:
                 raise TaskError("workspace_changed", "排队期间仓库或资源身份发生变化，请重新提交。")
             selected = next((item for item in [*self.manager.catalog.project_presets(), *self.manager.catalog.workspace_presets()] if item.id == job["project_id"]), None)
             if selected is None or source_policy(selected) != job["source_policy"]:
-                raise TaskError("job_source_changed", "排队期间项目解释器或测试设置已变化，请重新提交。")
+                raise TaskError("job_source_changed", "排队期间项目解释器、检索器或测试设置已变化，请重新提交。")
+            self.check_composition(job["composition"], project_config(self.manager.run_config, selected))
             stored = dict(job["payload"])
+            # 工单快照和退回意见只由宿主在入队时填入，网页请求模型拒绝直接提交这些字段。
+            stored.pop("issue_snapshot", None)
+            stored.pop("issue_feedback", None)
+            stored.pop("issue_context", None)
+            stored.pop("issue_repair_spent", None)
+            stored.pop("inherited_repairs", None)
             snapshots = [ProjectFileSnapshot.model_validate(item) for item in stored.pop("file_reference_snapshots", [])]
             payload = JobRequest.model_validate(stored)
+            if worker:
+                worker.validate_request(payload)
             request = payload.create if payload.create is not None else payload.followup
             if request and [item.reference() for item in snapshots] != request.file_references:
                 raise TaskError("reference_unverified", "排队引用快照无法核对，请重新提交。")
@@ -591,6 +788,23 @@ class JobQueue:
             self.save(job)
             raise
         except Exception as error:
+            if job.get("kind") == "evaluation":
+                job.update(status="failed", execution_status="failed", finished_at=now(),
+                           error=getattr(error, "message", "评测中断，请核对协议和记录。"),
+                           error_code=getattr(error, "code", "evaluation_failed"))
+                self.save(job)
+                return
+            if job.get("kind") == "forge":
+                job.update(status="failed", execution_status="failed", finished_at=now(),
+                           error=error.message if isinstance(error, TaskError) else "远端操作中断，请核对远端状态。",
+                           error_code=getattr(error, "code", "forge_failed"))
+                self.save(job)
+                return
+            if job.get("kind") == "issue_validation":
+                job.update(status="failed", error=getattr(error, "message", "验收准备失败，请核对配置。"),
+                           error_code=getattr(error, "code", "issue_check_failed"), finished_at=now())
+                self.save(job)
+                return
             if job.get("kind") == "memory_consolidation":
                 job.update(status="failed", execution_status="failed", error=getattr(error, "message", "整理作业无法继续。"),
                            error_code=getattr(error, "code", "memory_job_failed"), finished_at=now())
@@ -605,10 +819,12 @@ class JobQueue:
             self._assess_interruption(job)
             self.save(job)
         finally:
+            active_sandbox.reset(box)
             host_limits.reset(token)
             self.manager.coordinator.release(job["id"], job["status"] == "needs_review")
             self.executing.pop(job["id"], None)
-            self.manager.memory_jobs.stop_requested.discard(job["id"])
+            if self.manager.memory_jobs is not None:
+                self.manager.memory_jobs.stop_requested.discard(job["id"])
             self._ready.get(job["id"], asyncio.Event()).set()
             self.kick()
 
@@ -616,7 +832,7 @@ class JobQueue:
         """用可信 result 固定 job 展示状态；等待用户和检查结果分别记录，返回 None。"""
         (job.get("payload") or {}).pop("file_reference_snapshots", None)  # 重启对账时也保留唯一的运行证据。
         status = "needs_review" if result.cleanup_status in {"unknown", "incomplete"} else "waiting_input" if result.execution_status == "waiting_input" else "cancelled" if result.execution_status == "cancelled" else "completed" if result.execution_status == "completed" else "failed"
-        job.update(status=status, execution_status=result.execution_status, validation_status=result.validation_status,
+        job.update(status=status, repair_attempts=result.repair_attempts, execution_status=result.execution_status, validation_status=result.validation_status,
                    wait_reason=result.stop_reason if status == "waiting_input" else None,
                    waiting_action_id=result.permissions.pending["id"] if result.permissions.pending else None, finished_at=now())
         if status == "needs_review":
@@ -626,11 +842,25 @@ class JobQueue:
     async def cancel(self, identifier: str) -> dict:
         """取消 identifier 的排队或活动作业；活动项等待 Runner 清理，不回滚已有项目修改。"""
         job = self.get(identifier)
+        if job.get("kind") == "issue_validation" and job["status"] in {"preparing", "running"}:
+            self.mark_stop(identifier)
+            task = self.executing.get(identifier)
+            if task and job["status"] == "running":
+                task.cancel()
+            if task:
+                await asyncio.gather(asyncio.shield(task), return_exceptions=True)
+            return self.public(self.get(identifier))
         if job.get("kind") == "memory_consolidation" and job["status"] in {"preparing", "running"}:
+            if self.manager.memory_jobs is None:
+                raise TaskError("plugin_unavailable", "记忆插件已停用，需先核对中断作业。")
             task = self.manager.memory_jobs.stop(job)
             if task is not None:
                 await asyncio.shield(task)
             return self.public(self.get(identifier))
+        if job.get("kind") == "evaluation" and job["status"] in {"preparing", "running"}:
+            raise TaskError("evaluation_busy", "请在评测页暂停或取消批次。")
+        if job.get("kind") == "forge" and job["status"] in {"preparing", "running"}:
+            raise TaskError("forge_busy", "已发出的远端操作无法撤回，请等待回执后核对。")
         if job.get("kind") == "integration" and job["status"] in {"preparing", "running"}:
             self.manager.integrations.cancel(identifier)
             while self.manager.integrations.active_job == identifier:
@@ -670,11 +900,36 @@ class JobQueue:
                     value = self.manager.integrations.store.get(job["integration_id"], db)
                     value.update(status="cancelled", revision=value["revision"] + 1, error="准备作业已取消，目标代码未修改。")
                     self.manager.integrations.store.save(value, db)
-                db.execute("UPDATE jobs SET body=? WHERE id=?", (encode(job), identifier))
-                self.store.event(db, job.get("session_id") or identifier, {"type": "job_updated", "job": self.public(job, db)})
+                # 统一收尾更新工单验收、自动接单和事件，避免取消后规则仍等待已终止的作业。
+                self.save(job, db)
             self._ready.get(identifier, asyncio.Event()).set()
         self.kick()
         return self.public(job)
+
+    def _review_command(self, job: dict, db) -> None:
+        """为已终结的会话命令核对 job 和租约；db 为解除占用事务，其他类型沿用各自核对入口。"""
+        if job.get("kind") or not job.get("session_id") or not job.get("payload"):
+            return
+        run_id = UUID(job["run_id"])
+        state = ControlStore(self.manager.runs_root)
+        control = state.get(job["run_id"], db)
+        if not control or control["status"] != "needs_review":
+            return
+        history = self.manager._read_history(run_id)
+        if not state.command_reviewable(history):
+            return
+        session = history.manifest.session_id or run_id
+        self.manager.management.require_active(str(session), db)
+        record = self.manager.conversations.store.read(session)
+        claim = next((row for row in self.manager.coordinator.records(db) if row["id"] == job["id"]), None)
+        if (str(session) != job["session_id"] or record.run_ids[-1] != run_id
+                or any(item.state == "preparing" for item in record.requests.values())
+                or self.manager.active_for_session(str(session)) or job["id"] in self.executing
+                or not claim or claim["status"] != "unknown" or claim["run_id"] != job["run_id"]
+                or claim["session_id"] != job["session_id"]):
+            raise TaskError("cleanup_stale", "执行归属已变化或正在收尾，请刷新后核对最新轮。")
+        self.manager.conversations.check_source(history)
+        state.review_cleanup(history, job, db)
 
     def resolve(self, identifier: str) -> dict:
         """记录用户已核对 identifier 的进程和工作区；不重放作业，只解除该项待核对阻塞。"""
@@ -690,6 +945,7 @@ class JobQueue:
             job = json.loads(row[0])
             if job["status"] != "needs_review" or (job.get("recovery") or {}).get("state") == "queued":
                 raise TaskError("recovery_stale", "已有接续请求，请先处理该作业。")
+            self._review_command(job, db)
             self.manager.coordinator.resolve(identifier, db)
             job.pop("recovery", None)
             job.update(status="failed", error="用户已确认进程停止并核对工作区；原请求不重放。", finished_at=now())
@@ -723,3 +979,11 @@ class JobQueue:
         """用户明确恢复未执行队列；未知资源继续局部阻塞，不恢复旧工具。"""
         self.paused = False
         self.kick()
+
+    @staticmethod
+    def check_composition(expected: dict, config: RunConfig) -> None:
+        """用当前宿主 config 对照接纳时的 expected；变化时在启动或批准动作之前返回冲突。"""
+        try:
+            check_snapshot(expected, resolve(config).snapshot())
+        except CompositionError as error:
+            raise TaskError("composition_changed", str(error)) from None

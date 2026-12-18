@@ -11,12 +11,14 @@ export function ProjectSelector({
   projects,
   value,
   pickerAvailable,
+  registeredOnly,
   disabled,
   onChange,
   onBusyChange,
 }: {
   projects: LocalProjectOption[]; // 当前宿主登记，按最近打开排序。
   value?: LocalProjectOption; // 未选择时为空，不能据此发起任务。
+  registeredOnly?: boolean; // 节点项目由维护者绑定，不能从浏览器追加目录。
   pickerAvailable?: boolean; // false时解释原生选择不可用，undefined允许尝试。
   disabled?: boolean; // 原提交待确认时锁定项目，避免展示不同执行目标。
   onChange: (project: LocalProjectOption) => void; // 成功后选择项目，不清除任务文字。
@@ -81,7 +83,7 @@ export function ProjectSelector({
           aria-label="选择项目"
           placeholder="选择项目"
           className="project-select"
-          value={value?.id}
+          value={value?.id ?? null} // 空值也保持受控，目录核验失败时继续显示占位。
           showSearch={{ optionFilterProp: 'search' }}
           virtual={false}
           loading={opening.isPending}
@@ -109,17 +111,17 @@ export function ProjectSelector({
           }
           notFoundContent="没有匹配的项目"
         />
-        <Button
+        {!registeredOnly && <Button
           aria-label="新建项目"
           icon={<PlusOutlined />}
           onClick={showCreate}
           disabled={disabled || opening.isPending}
         >
           新建项目
-        </Button>
+        </Button>}
       </div>
       {!value && (
-        <p className="project-selection-empty">选择一个项目，或新建项目并绑定文件夹。</p>
+        <p className="project-selection-empty">{registeredOnly ? '请选择执行节点已登记的项目。' : '选择一个项目，或新建项目并绑定文件夹。'}</p>
       )}
       {opening.error && (
         <Alert type="error" title="切换项目失败" description={errorMessage(opening.error)} />

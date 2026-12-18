@@ -5,21 +5,23 @@
 
 .integration-tabs > .ant-tabs-nav .ant-tabs-nav-list {
   gap: 4px;
-  padding: 3px;
-  background: var(--hover);
-  border-radius: 8px;
+  padding: 4px;
+  background: var(--raised);
+  border-radius: 11px;
 }
 
-.integration-tabs > .ant-tabs-nav .ant-tabs-tab {
+.integration-tabs > .ant-tabs-nav .ant-tabs-nav-list .ant-tabs-tab {
   min-height: 34px;
-  margin: 0;
-  padding: 4px 12px;
-  border-radius: 6px;
+  margin-inline: 0;
+  padding: 5px 18px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 550;
 }
 
 .integration-tabs > .ant-tabs-nav .ant-tabs-tab-active {
   background: var(--surface);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 10%);
+  box-shadow: inset 0 0 0 1px var(--line), var(--shadow);
 }
 
 .integration-tabs > .ant-tabs-nav::before,
@@ -48,10 +50,11 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  max-width: 100%;
 }
 
 .integration-project-controls .ant-select {
-  width: min(220px, 65vw);
+  width: min(220px, 100%);
 }
 
 .integration-catalog > .ant-alert {
@@ -64,7 +67,7 @@
   list-style: none;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 12px;
 }
 
 .integration-list > li + li {
@@ -76,18 +79,18 @@
   align-items: center;
   width: 100%;
   min-width: 0;
-  min-height: 64px;
+  min-height: 72px;
   gap: 12px;
-  padding: 10px 14px;
+  padding: 14px;
   text-align: left;
   color: var(--text);
   background: transparent;
   border: 0;
-  border-radius: 7px;
+  border-radius: 10px;
 }
 
-button.integration-row:hover {
-  background: var(--hover);
+button.integration-row:is(:hover, :focus-visible) {
+  background: var(--raised);
 }
 
 .integration-row:focus-visible {
@@ -96,20 +99,21 @@ button.integration-row:hover {
 
 .integration-row-icon {
   display: grid;
-  flex: 0 0 30px;
-  height: 30px;
+  flex: 0 0 36px;
+  height: 36px;
   place-items: center;
-  color: var(--muted);
-  background: var(--raised);
-  border: 1px solid var(--line);
-  border-radius: 7px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 10px;
+  font-size: 17px;
 }
 
 .integration-row-text {
   display: grid;
   flex: 1;
   min-width: 0;
-  gap: 3px;
+  gap: 4px;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .integration-row-text strong,
@@ -120,7 +124,7 @@ button.integration-row:hover {
 }
 
 .integration-row-text strong {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
 }
 
@@ -159,12 +163,12 @@ button.integration-row:hover {
 
 .integration-empty {
   margin: 0;
-  padding: 36px 16px;
+  padding: 48px 16px;
   color: var(--muted);
   text-align: center;
   overflow-wrap: anywhere;
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  border-top: 1px solid var(--line);
+  line-height: 1.7;
 }
 
 .integration-empty p {
@@ -178,16 +182,20 @@ button.integration-row:hover {
 }
 
 .integration-drawer .ant-drawer-body {
-  padding: 20px 24px;
+  padding: 22px 24px;
 }
 
 .integration-drawer .ant-drawer-footer {
-  padding: 12px 24px;
+  padding: 14px 24px;
 }
 
+.integration-drawer .ant-form-item { margin-bottom: 18px; }
+.integration-drawer .ant-drawer-footer .ant-btn { min-width: 84px; }
+.integration-detail .integration-detail-heading { margin-bottom: 0; }
 .integration-detail {
   display: grid;
-  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
 }
 
 .integration-detail h3,
@@ -197,29 +205,30 @@ button.integration-row:hover {
 }
 
 .integration-detail h3 {
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .integration-detail pre,
 .integration-preview pre {
   max-height: 360px;
   margin: 0;
-  padding: 12px;
+  padding: 14px;
   overflow: auto;
   color: var(--text);
   background: var(--code-bg);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: 10px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-size: 12px;
+  font: 12px/1.75 var(--code);
 }
 
 .integration-fields {
   display: grid;
   grid-template-columns: minmax(75px, max-content) minmax(0, 1fr);
-  gap: 8px 14px;
+  gap: 12px 18px;
   align-items: baseline;
+  line-height: 1.6;
 }
 
 .integration-fields dt {
@@ -230,14 +239,16 @@ button.integration-row:hover {
 }
 
 .integration-disclosure {
-  padding-block: 10px;
+  padding-block: 14px;
   border-top: 1px solid var(--line);
 }
 
 .integration-disclosure > summary {
   color: var(--text);
   cursor: pointer;
+  font-weight: 550;
 }
+.integration-disclosure > summary:hover { color: var(--accent); }
 
 .integration-disclosure[open] > :not(summary) {
   margin-top: 10px;
@@ -272,8 +283,11 @@ button.integration-row:hover {
   }
   .integration-row {
     gap: 8px;
-    padding-inline: 10px;
+    padding-inline: 6px;
   }
+  .integration-tabs > .ant-tabs-nav .ant-tabs-nav-list .ant-tabs-tab { padding-inline: 12px; }
+  .integration-row-icon { flex-basis: 30px; height: 30px; font-size: 15px; }
+  .integration-fields { grid-template-columns: minmax(66px, 26%) minmax(0, 1fr); gap: 10px; }
   .integration-drawer .ant-drawer-body,
   .integration-drawer .ant-drawer-footer {
     padding-inline: 16px;

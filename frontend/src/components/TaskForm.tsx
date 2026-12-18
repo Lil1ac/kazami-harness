@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from 'react';
-import { Alert, Button, Checkbox, Form, Input, Select } from 'antd';
-import { ArrowUpOutlined, SettingOutlined } from '@ant-design/icons';
+import { Alert, Button, Checkbox, Form, Input, Select, Segmented } from 'antd';
+import { ArrowUpOutlined, AuditOutlined, FormOutlined, SettingOutlined } from '@ant-design/icons';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router';
 import { createRun, errorMessage } from '../api';
@@ -9,9 +9,11 @@ import type {
   LocalProjectOption,
   OptionsResponse,
   CreateRunRequest,
+  IssueDraft,
   ProjectFileTarget,
 } from '../types';
-import { modelChoices, modelChoiceValue, modelLabel } from '../modelSelection';
+import { modelChoices, modelChoiceValue, modelLabel, modelVersions } from '../modelSelection';
+import { hasService } from '../composition';
 import { SkillSelector } from './SkillSelector';
 import { McpSelector } from './McpSelector';
 import { ProjectSelector } from './ProjectSelector';
@@ -20,6 +22,8 @@ import { PermissionSelect } from './PermissionPanel';
 import { ExecutionContext } from './ExecutionContext';
 import { ProjectReferences } from './ProjectReferences';
 import { useProjectFileDraft } from '../hooks/useProjectFileDraft';
+import { editableIssue, issueProblem, readIssueDraft } from '../issues';
+import { IssuePreparation, useIssueIntake } from './IssuePreparation';
 
 /** 新任务的可编辑内容；项目来源由用户明确选择，不从示例默认推断。 */
 interface TaskValues {
@@ -74,10 +78,10 @@ function saveTaskDraft(values: Partial<TaskValues>, key = TASK_DRAFT_KEY): void 
   }
 }
 
-/** 读取最近选中的项目编号；存储不可用时返回空值，不触发后端操作。 */
-function lastProject(): string {
+/** 读取 key 对应节点最近选中的项目编号；存储不可用时返回空值，不触发后端操作。 */
+function lastProject(key: string): string {
   try {
-    return localStorage.getItem('harness-selected-project') || '';
+    return localStorage.getItem(key) || '';
   } catch {
     return '';
   }
@@ -93,14 +97,16 @@ export function TaskForm({
   activeRunIds: string[]; // 已建立的活动运行集合；新请求仍可按资源排队。
   initialProjectId?: string; // 项目新建入口明确指定来源，优先于浏览器上次选择。
 }) {
-  const draftKey = initialProjectId ? TASK_DRAFT_KEY + ':' + initialProjectId : TASK_DRAFT_KEY; // 不同项目的新会话草稿分别保存。
+  const scope = options.node ? ':worker:' + options.node.id : ''; // 与同源本机表单隔离，避免把待确认请求转发给其他节点。
+  const selectKey = 'harness-selected-project' + scope;
+  const draftKey = TASK_DRAFT_KEY + scope + (initialProjectId ? ':' + initialProjectId : ''); // 不同项目的新会话草稿分别保存。
   const [form] = Form.useForm<TaskValues>(); // 失败时保留要求与高级字段。
   const [createWorktree, setCreateWorktree] = useState(false); // 只由本次明确选择开启，不从草稿恢复。
   const [initialDraft] = useState(() => taskDraft(draftKey)); // 调整配置后返回或刷新时恢复本标签页文字。
-  const [selectedId, setSelectedId] = useState(() => initialProjectId || lastProject()); // 持久化的编号只用于定位当前可访问登记。
+  const [selectedId, setSelectedId] = useState(() => initialProjectId || lastProject(selectKey)); // 持久化的编号只用于定位当前可访问登记。
   const [opened, setOpened] = useState<LocalProjectOption | null>(null); // 目录POST返回后立即可用，等待选项刷新。
   const [projectBusy, setProjectBusy] = useState(false); // 项目切换或创建弹窗期间防止向旧目录发送。
-  const [autoRepair, setAutoRepair] = useState(false); // 本次明确开启，不从其他项目或文字草稿恢复。
+  const [autoRepair, setAutoRepair] = useState<boolean>(); // 本次显式选择优先，普通工单默认启用受限返修。
   const [mode, setMode] = useState<'auto' | 'plan'>('auto'); // 自动也允许Agent主动进入规划。
   const { draft, setDraft } = useConfigDraft();
   const config = effectiveConfig(options.config, draft);
@@ -109,6 +115,9 @@ export function TaskForm({
     Boolean(pendingSubmission.current),
   ); // 刷新后保留确认提示。
   const frozen = confirmingSubmission ? pendingSubmission.current?.body : undefined;
+  // 仅订阅“是否有有效任务”以切换按钮强调，留空提交仍由表单显示校验信息。
+  const [promptText, setPromptText] = useState(initialDraft.prompt ?? ''); // 与表单草稿同时更新，切换工单入口时不依赖字段重新注册。
+  const hasPrompt = !!promptText.trim();
   const [selectedModel, setSelectedModel] = useState<string>(); // 未显式选择时使用设置默认值。
   const modelProviders = options.model_providers;
   const availableModels = modelChoices(modelProviders);
@@ -130,7 +139,29 @@ export function TaskForm({
   const selected =
     choices.find(/* 以当前宿主记录核对本机目录。 */ (item) => item.id === targetId) ||
     (opened?.id === targetId ? opened : undefined);
-  const isolated = frozen ? frozen.execution_mode === 'isolated' : createWorktree;
+  const issueKey = draftKey + ':issue:' + targetId; // 绑定当前项目，避免命令名被带到其他项目。
+  const [issueDraft, setIssueDraft] = useState<IssueDraft | null>(
+    /* 从项目设置返回时保留未提交的条件。 */ () => readIssueDraft(issueKey),
+  );
+  const [issueMode, setIssueMode] = useState<IssueDraft['verification_mode'] | null>(
+    /* 只从当前项目的明确草稿恢复。 */ () => issueDraft?.verification_mode ?? null,
+  );
+  const intake = useIssueIntake(issueKey);
+  const issue = selected?.kind === 'project' ? (frozen ? frozen.issue : issueDraft) : null;
+  const strategy = selected?.kind === 'project' ? (frozen ? frozen.issue?.verification_mode : issueMode) : null;
+  const isolated = frozen ? frozen.execution_mode === 'isolated' : Boolean(options.node || strategy || createWorktree);
+  const issueError = issue && !frozen && !intake.needsExtraction ? issueProblem(issue, selected?.issue_commands ?? {}) : '';
+
+  /** 保存项目专属工单草稿；切回普通对话时清除结构化内容，保留原文。 */
+  function changeIssue(value: IssueDraft | null): void {
+    setIssueDraft(value);
+    try {
+      if (value) sessionStorage.setItem(issueKey, JSON.stringify(value));
+      else sessionStorage.removeItem(issueKey);
+    } catch {
+      // 存储不可用时仍可在当前页面编辑。
+    }
+  }
   const baseRef = Form.useWatch('base_ref', { form, preserve: true })?.trim() || 'HEAD';
   const referenceTarget: ProjectFileTarget | undefined = selected?.available
     ? selected.kind === 'project'
@@ -142,14 +173,19 @@ export function TaskForm({
       : { workspace_id: selected.id }
     : undefined;
   const references = useProjectFileDraft(draftKey, referenceTarget);
-  const repairAvailable = selected?.kind === 'project' && Boolean(selected.test_argv?.length); // 只使用已保存的公开测试，不取未保存的命令草稿。
+  const repairLimit = strategy ? (issue?.repair_limit ?? intake.repairLimit ?? 2) : 2; // 关闭时不能在高级选项再次授权。
+  const repairAvailable = selected?.kind === 'project' && repairLimit > 0 && (strategy === 'standard' || Boolean(selected.test_argv?.length));
+  const repairEnabled = repairAvailable && (autoRepair ?? strategy === 'standard');
   useEffect(
     /* 换项目必须重新选择，避免把旧项目的自动修复授权带到其他目录。 */ () => {
-      setAutoRepair(false);
+      setAutoRepair(undefined);
       setCreateWorktree(false);
+      const saved = readIssueDraft(issueKey);
+      setIssueDraft(saved);
+      setIssueMode(saved?.verification_mode ?? null);
       form.setFieldValue('base_ref', 'HEAD');
     },
-    [selected?.id],
+    [selected?.id, issueKey],
   );
   const mutation = useMutation({
     mutationFn: /* 首次投递前落浏览器草稿，网络未知时重试只确认原请求。 */ (
@@ -181,6 +217,7 @@ export function TaskForm({
         if (form.getFieldValue('prompt')?.trim() === pendingSubmission.current?.body.prompt)
           sessionStorage.removeItem(draftKey);
         sessionStorage.removeItem(draftKey + ':submission');
+        sessionStorage.removeItem(issueKey);
       } catch {
         /* 成功运行不依赖浏览器存储。 */
       }
@@ -204,6 +241,17 @@ export function TaskForm({
     },
   });
 
+  const busy = intake.busy || mutation.isPending; // 理解和投递属于同一次提交，避免在两步之间切换项目。
+
+  /** 只读理解当前任务原文，使用本次明确选择的模型并核对连接版本，失败或缺信息时不提交。 */
+  async function interpret(): Promise<IssueDraft | null> {
+    if (!strategy || !selected || !model || !modelReady) return null;
+    return intake.extract({
+      project_id: selected.id, description: form.getFieldValue('prompt').trim(),
+      verification_mode: strategy, model, model_version: modelConnection?.version || undefined,
+    }, issue);
+  }
+
   /** 更新当前已明确打开的目录；返回void，只保存编号，任务文字保持。 */
   function acceptProject(project: LocalProjectOption): void {
     setOpened(project);
@@ -211,49 +259,70 @@ export function TaskForm({
     setCreateWorktree(false); // 切换或新建项目都回到原目录执行，隔离须再次明确选择。
     saveTaskDraft(form.getFieldsValue(), draftKey);
     try {
-      localStorage.setItem('harness-selected-project', project.id);
+      localStorage.setItem(selectKey, project.id);
     } catch {
       /* 内存选择仍可使用。 */
     }
     void cache.invalidateQueries({ queryKey: ['options'] });
   }
   /** 提交当前选择的编号与可编辑任务；无目录时不请求模型，失败不清空输入。 */
-  function submit(values: TaskValues): void {
+  async function submit(values: TaskValues): Promise<void> {
+    if (busy || projectBusy) return;
     if (frozen) {
       mutation.mutate(frozen);
       return;
     }
-    if (!selected || !model || !modelReady) return;
-    const versions: Record<string, string> = {};
-    for (const choice of [model, ...Object.values(config.role_models)]) {
-      const version = choice && modelProviders[choice.provider]?.version;
-      if (choice && version) versions[choice.provider] = version;
+    if (!selected || !model || !modelReady || issueError) return;
+    let resolved = issue;
+    if (strategy && (!resolved || intake.needsExtraction)) {
+      resolved = await interpret();
+      if (!resolved) return;
+      if (strategy === 'strict') {
+        changeIssue(resolved);
+        return; // 严格验收需要先让用户核对条件与绑定。
+      }
     }
+    const versions = modelVersions(modelProviders, model, config.role_models);
     mutation.mutate({
       prompt: values.prompt.trim(),
       ...(mode === 'plan' ? { mode } : {}),
-      execution_mode: createWorktree ? 'isolated' : 'local',
+      execution_mode: isolated ? 'isolated' : 'local',
+      ...(resolved ? { issue: editableIssue(resolved) } : {}),
       ...(selected.kind === 'project'
         ? {
             project_id: selected.id,
-            base_ref: createWorktree ? values.base_ref?.trim() || 'HEAD' : 'HEAD',
+            base_ref: isolated ? values.base_ref?.trim() || 'HEAD' : 'HEAD',
           }
         : { workspace_id: selected.id, verifier_id: values.verifier_id || null }),
       config: {
         ...draft,
         provider: model.provider,
         requested_model: model.requested_model,
-        auto_repair: repairAvailable && autoRepair,
+        auto_repair: repairEnabled,
       },
       ...(Object.keys(versions).length ? { model_versions: versions } : {}),
       ...(references.items.length ? { file_references: references.items } : {}),
     });
   }
   const error = mutation.error;
+  if (options.node?.role === 'viewer') return <Alert type="info" title="只读连接无法新建会话"
+    description={<Link to="/jobs">查看节点运行记录</Link>} />;
   return (
     <section className="task-start" aria-labelledby="new-task-heading">
       <div className="task-start-heading">
-        <h1 id="new-task-heading">新建对话</h1>
+        <h1 id="new-task-heading">
+            {strategy ? <AuditOutlined className="page-emblem" aria-hidden /> : <FormOutlined className="page-emblem" aria-hidden />}
+            {strategy ? '新建修复工单' : '新建对话'}
+          </h1>
+        <ProjectSelector
+          projects={choices}
+          value={selected}
+          pickerAvailable={options.folder_picker_available}
+          registeredOnly={!!options.node}
+          disabled={confirmingSubmission || busy}
+          onChange={acceptProject}
+          onBusyChange={setProjectBusy}
+        />
       </div>
       {!modelReady && !frozen && (
         <Alert
@@ -280,26 +349,32 @@ export function TaskForm({
       {confirmingSubmission && (
         <p role="status">上次提交尚未确认。再次点击开始执行会核对原请求，保留原编号与内容。</p>
       )}
-      <ProjectSelector
-        projects={choices}
-        value={selected}
-        pickerAvailable={options.folder_picker_available}
-        disabled={confirmingSubmission || mutation.isPending}
-        onChange={acceptProject}
-        onBusyChange={setProjectBusy}
-      />
       <Form
         form={form}
         layout="vertical"
         onFinish={submit}
+        disabled={busy}
         initialValues={{ base_ref: 'HEAD', ...initialDraft }}
         onValuesChange={
-          /* 跨配置页与刷新保留用户文字，接纳运行后清空。 */ (_, values) =>
-            saveTaskDraft(values, draftKey)
+          /* 仅在原文确实修改时刷新提取入口，其他字段更新不覆盖未提交文字。 */ (changed, values) => {
+            if (typeof changed.prompt === 'string') setPromptText(changed.prompt);
+            saveTaskDraft(values, draftKey);
+          }
         }
         requiredMark={false}
         className="start-form"
       >
+        {selected?.kind === 'project' && (
+          <Segmented className="issue-mode" aria-label="任务类型"
+            options={[{ label: '普通对话', value: 'chat' }, { label: '修复工单', value: 'issue' }]}
+            value={strategy ? 'issue' : 'chat'} disabled={confirmingSubmission || busy || projectBusy}
+            onChange={/* 切换入口不调用模型，提交或主动提取时才读取原文。 */ (value) => {
+              intake.reset();
+              setAutoRepair(undefined);
+              setIssueMode(value === 'issue' ? 'standard' : null);
+              changeIssue(null);
+            }} />
+        )}
         <div className="start-input-surface">
           {selected && (
             <ExecutionContext
@@ -307,12 +382,12 @@ export function TaskForm({
               path={selected.path}
               mode={isolated ? 'isolated' : 'local'}
               onModeChange={
-                selected.kind === 'project'
+                selected.kind === 'project' && !strategy && !options.node
                   ? /* 独立工作树只由本次明确选择创建。 */ (value) =>
                       setCreateWorktree(value === 'isolated')
                   : undefined
               }
-              disabled={projectBusy || mutation.isPending || confirmingSubmission}
+              disabled={projectBusy || busy || confirmingSubmission}
               details={
                 <>
                   <p>
@@ -347,7 +422,7 @@ export function TaskForm({
             />
           )}
           <Form.Item
-            label="任务描述"
+            label={strategy ? '工单原文' : '任务描述'}
             name="prompt"
             className="start-prompt"
             rules={
@@ -357,22 +432,37 @@ export function TaskForm({
             <Input.TextArea
               autoSize={{ minRows: 4, maxRows: 10 }}
               maxLength={20000}
-              placeholder="修复一个问题、实现一个功能，或分析项目中的文件…"
+              disabled={Boolean(frozen || busy)}
+              placeholder={strategy ? '例如，订单取消后库存没有恢复，帮我修复一下。' : '修复一个问题、实现一个功能，或分析项目中的文件…'}
             />
           </Form.Item>
-          <ProjectReferences
-            target={referenceTarget}
-            scope={references.scope}
-            items={frozen?.file_references ?? references.items}
-            onChange={references.change}
-            disabled={projectBusy || confirmingSubmission || mutation.isPending}
-          />
+          {strategy && selected && (
+            <section className="issue-create" aria-label="工单内容">
+              <IssuePreparation draft={issue ?? null} mode={strategy}
+                description={promptText} intake={intake}
+                projectId={selected.id} commands={selected.issue_commands ?? {}}
+                disabled={confirmingSubmission || busy || projectBusy} canExtract={!!modelReady}
+                extract={interpret} problem={issueError}
+                change={/* 普通模式无需逐项配置，改变策略时重置默认返修选择。 */ (next, value) => {
+                  if (next !== strategy) setAutoRepair(undefined);
+                  setIssueMode(next);
+                  changeIssue(value);
+                }} />
+            </section>
+          )}
           <div className="start-input-toolbar">
             <div className="start-send-area">
+              <ProjectReferences
+                target={referenceTarget}
+                scope={references.scope}
+                items={frozen?.file_references ?? references.items}
+                onChange={references.change}
+                disabled={projectBusy || confirmingSubmission || busy}
+              />
               <ModeSelect
                 value={frozen ? frozen.mode || 'auto' : mode}
                 onChange={setMode}
-                disabled={confirmingSubmission || mutation.isPending}
+                disabled={confirmingSubmission || busy}
               />
               <PermissionSelect
                 value={frozen?.config?.permission_mode || config.permission_mode}
@@ -380,18 +470,19 @@ export function TaskForm({
                   /* 只覆盖新任务公开模式。 */ (permission_mode) =>
                     setDraft({ ...draft, permission_mode })
                 }
-                disabled={confirmingSubmission || mutation.isPending}
+                disabled={confirmingSubmission || busy}
               />
               {model && (
                 <Select
                   aria-label="会话模型"
                   className="start-model-select"
+                  showSearch={{ optionFilterProp: 'label' }}
                   value={modelChoiceValue(model)}
                   size="small"
                   variant="borderless"
                   virtual={false}
                   popupMatchSelectWidth={false}
-                  disabled={confirmingSubmission || mutation.isPending}
+                  disabled={confirmingSubmission || busy}
                   options={availableModels}
                   labelRender={
                     /* 发送区保留实际模型 ID，完整连接信息可从下拉选项读取。 */ () => (
@@ -404,17 +495,19 @@ export function TaskForm({
                 />
               )}
               <Button
-                type="primary"
+                type={frozen || hasPrompt ? 'primary' : 'default'}
                 htmlType="submit"
-                aria-label="开始执行"
+                aria-label={strategy === 'strict' && !issue ? '提取并核对' : '开始执行'}
                 className="start-send"
                 icon={<ArrowUpOutlined />}
-                loading={mutation.isPending}
+                loading={busy}
                 disabled={
                   !frozen &&
-                  (!selected || selected.available === false || !modelReady || projectBusy)
+                  (!selected || selected.available === false || !modelReady || projectBusy || Boolean(issueError))
                 }
-              />
+              >
+                {strategy === 'strict' && (!issue || intake.needsExtraction) ? '提取并核对' : '开始执行'}
+              </Button>
             </div>
           </div>
         </div>
@@ -430,7 +523,7 @@ export function TaskForm({
             {config.skills?.length ? ' · ' + config.skills.length + ' 个技能' : ''}
           </summary>
           <div className="task-advanced-body">
-            <McpSelector
+            {!options.node && hasService(options.composition, 'mcp.factory') && <McpSelector
               options={options.mcp_tools || []}
               selected={config.mcp_tools || []}
               onChange={
@@ -438,10 +531,11 @@ export function TaskForm({
                   setDraft({ ...draft, mcp_tools })
               }
               disabled={confirmingSubmission}
-            />
+            />}
             <div className="composer-config">
               <Link to="/settings">调整模型与预算</Link>
             </div>
+            {hasService(options.composition, 'memory.factory') && <>
             <Checkbox
               checked={config.memory.use}
               onChange={
@@ -466,7 +560,8 @@ export function TaskForm({
             >
               允许提出记忆候选
             </Checkbox>
-            {((options.skills?.length || 0) > 0 ||
+            </>}
+            {!options.node && hasService(options.composition, 'skills.library') && ((options.skills?.length || 0) > 0 ||
               (config.skills?.length || 0) > 0 ||
               config.skill_auto) && (
               <SkillSelector
@@ -481,14 +576,14 @@ export function TaskForm({
             )}
             {selected?.kind === 'project' && (
               <Checkbox
-                checked={repairAvailable && autoRepair}
-                disabled={!repairAvailable}
+                checked={frozen?.config?.auto_repair ?? repairEnabled}
+                disabled={!repairAvailable || busy || confirmingSubmission}
                 onChange={
                   /* 只对本次发送授权，修复共用任务预算。 */ (event) =>
                     setAutoRepair(event.target.checked)
                 }
               >
-                测试失败自动修复（最多2次）
+                {strategy === 'standard' ? `构建或测试失败自动返修（最多 ${repairLimit} 次）` : `测试失败自动修复（最多${repairLimit}次）`}
               </Checkbox>
             )}
             {selected?.kind === 'workspace' && options.verifiers.length > 0 && (

@@ -1,0 +1,89 @@
+/* 切换进化对象时保留工单回放的分区导航。 */
+.lab .review-switch {
+  display: inline-flex;
+  padding: 3px;
+  background: var(--raised);
+  border-radius: 10px;
+  gap: 3px;
+}
+.lab .review-switch a {
+  padding: 5px 15px;
+  border-radius: 7px;
+  color: var(--muted);
+  text-decoration: none;
+}
+.lab .review-switch a[aria-current] {
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+.review-rsi .rr-choices {
+  display: grid;
+  gap: 4px;
+  max-height: 240px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.lab .review-rsi .rr-choices label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  padding: 8px 12px;
+  margin: 0;
+  gap: 10px;
+  border-radius: 8px;
+  background: var(--raised);
+}
+.review-rsi .rr-choices label:has(:checked) {
+  background: var(--accent-soft);
+}
+.review-rsi small {
+  display: block;
+  color: var(--muted);
+}
+.review-rsi details {
+  margin-block: 14px;
+}
+.review-rsi summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.review-rsi summary:hover {
+  color: var(--accent);
+}
+.review-rsi .rr-pattern,
+.review-rsi .rr-metric {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr 1fr;
+  align-items: baseline;
+  gap: 10px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: right;
+}
+.review-rsi .rr-pattern > :first-child,
+.review-rsi .rr-metric > :first-child {
+  text-align: left;
+}
+.review-rsi .rr-metric:has(b) {
+  background: var(--raised);
+}
+.review-rsi .rr-evidence {
+  min-width: 0;
+  white-space: pre-wrap;
+}
+.lab .review-rsi .rr-evidence button {
+  height: auto;
+  white-space: normal;
+}
+@media (max-width: 640px) {
+  .review-rsi .rr-metric,
+  .review-rsi .rr-pattern {
+    gap: 5px;
+    font-size: 13px;
+    padding-inline: 0;
+  }
+  .review-rsi .lab-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

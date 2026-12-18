@@ -1,61 +1,60 @@
-"""建立强制工具边界，并保证正常及异常退出都清理后台资源。"""
+"""在每段能力生效期间持有文件权限、插件资源以及子段与命令的清理栈。"""
 
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING
+from contextlib import AsyncExitStack, asynccontextmanager
+import sys
 
-from agent_harness.hooks.controller import HookController
+from agent_harness.kernel import ScopeCleanupError
+from agent_harness.permissions.controller import PermissionController
+from agent_harness.permissions.policy import FILE_SCOPE, roots
+from agent_harness.runtime.control import RuntimeControl
 from agent_harness.tools.registry import ToolExecutor
-
-if TYPE_CHECKING:
-    from agent_harness.runtime.runner import RunContext
 
 
 @asynccontextmanager
-async def execution_environment(context: "RunContext", executor: ToolExecutor) -> AsyncIterator[None]:
-    """绑定 context 的文件权限及 executor 的宿主控制器；退出时收拢子段与进程。"""
-
-    from agent_harness.permissions.policy import FILE_SCOPE, roots
-    policy = context.manifest.config.permission_policy
-    token = FILE_SCOPE.set((context.manifest.task.workspace.resolve(), roots(context.manifest.task.workspace.resolve(), policy.read_roots) if policy.read == "allow" else ()))
+async def owned_scope(plan, kind, context) -> AsyncIterator[AsyncExitStack]:
+    """为 kind 激活 plan 的资源；返回清理栈，清理异常时使 context 保留需核对的证据。"""
+    # 单独等待退出可区分业务异常和清理失败。业务异常只在资源未收拢时影响清理结论。
+    owner = plan.scope(kind, context)
     try:
-        if isinstance(executor, ToolExecutor):
-            from agent_harness.execution.commands import CommandController
-            from agent_harness.runtime.control import RuntimeControl
-            if context.runtime_control is None:
-                context.runtime_control = RuntimeControl(context)
-            executor.commands = CommandController(context, executor)
-            context.command_controller = executor.commands
-            (context.budget_parent or context).command_controllers[str(context.manifest.run_id)] = executor.commands
-        if getattr(executor, "permissions", None) is None and isinstance(executor, ToolExecutor):
-            from agent_harness.permissions.controller import PermissionController
-            spent = context.result.permissions
-            executor.permissions = PermissionController(context, getattr(executor, "planning", None))
-            if context.manifest.delegation is not None and context.manifest.permission_resume is None:
-                for field in ("spent_model_turns", "spent_tool_calls", "spent_seconds", "spent_usage", "spent_usage_complete"):
-                    setattr(executor.permissions.state, field, getattr(spent, field))
-            context.result.permissions = executor.permissions.state.model_copy(deep=True)
-            context.emit("permissions_prepared", {"state": context.result.permissions.model_dump(mode="json")})
-        if isinstance(executor, ToolExecutor):
-            from agent_harness.mcp.controller import McpController
-            executor.mcp = McpController(context)
-            executor.permissions.external = executor.mcp
-            if executor.mcp.entries:
-                context.emit("mcp_prepared", {"tools": [{"name": name, "config": item["record"]["config"],
-                    "fingerprint": item["record"]["fingerprint"], "definition": item["tool"],
-                    "research": executor.mcp.research(name), "local_identity": item["local_identity"]}
-                    for name, item in executor.mcp.entries.items()]})
-            executor.hooks = HookController(context, executor)
-            context.hooks = executor.hooks
-            context.emit("hooks_prepared", {"hooks": executor.hooks.snapshot})
-        yield
+        stack = await owner.__aenter__()
+    except ScopeCleanupError:
+        context.result.cleanup_status = "incomplete"  # 挂载中途失败且先前资源未完整回滚，执行租约要保留待核对。
+        raise
+    try:
+        yield stack
+    finally:
+        details = sys.exc_info()
+        try:
+            await owner.__aexit__(*details)
+        except BaseException as error:
+            # 正常上下文管理器可能重新抛出原业务异常；只有另一异常才表明资源撤销失败。
+            if error is not details[1]:
+                context.result.cleanup_status = "incomplete"
+            raise
+
+
+@asynccontextmanager
+async def execution_environment(plan, context, executor) -> AsyncIterator[AsyncExitStack]:
+    """为 context 绑定选中的执行段服务并返回作用域；子段、命令和文件权限以逆序释放。"""
+    policy = context.manifest.config.permission_policy
+    workspace = context.manifest.task.workspace.resolve()
+    token = FILE_SCOPE.set((workspace, roots(workspace, policy.read_roots) if policy.read == "allow" else ()))
+    try:
+        async with owned_scope(plan, "agent", context) as stack:
+            if isinstance(executor, ToolExecutor):
+                if context.runtime_control is None:
+                    context.runtime_control = RuntimeControl(context)
+                if executor.permissions is None:
+                    spent = context.result.permissions
+                    executor.permissions = PermissionController(context, executor.planning, plan=plan)
+                    if context.manifest.delegation is not None and context.manifest.permission_resume is None:
+                        for field in ("spent_model_turns", "spent_tool_calls", "spent_seconds", "spent_usage", "spent_usage_complete"):
+                            setattr(executor.permissions.state, field, getattr(spent, field))
+                    context.result.permissions = executor.permissions.state.model_copy(deep=True)
+                    context.emit("permissions_prepared", {"state": context.result.permissions.model_dump(mode="json")})
+                for bind in plan.contributions("agent.bind").values():
+                    bind(plan, context, executor, stack)
+            yield stack
     finally:
         FILE_SCOPE.reset(token)
-        try:
-            controller = getattr(executor, "subagents", None)
-            if controller is not None:
-                await controller.close()
-        finally:
-            commands = getattr(executor, "commands", None)
-            if commands is not None:
-                await commands.settle(stop=True)

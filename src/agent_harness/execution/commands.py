@@ -9,7 +9,7 @@ from uuid import UUID, uuid5
 
 from pydantic import Field
 
-from agent_harness.execution.processes import ProcessRunner
+from agent_harness.execution.processes import ProcessRunner, native_io_path
 from agent_harness.schemas import DataModel
 from agent_harness.storage.runs import StorageError
 from agent_harness.work.tasks import TaskError, now
@@ -40,6 +40,29 @@ COMMAND_TOOLS = {
 }  # 只在本轮启用 run_command 时提供，归属检查由宿主完成。
 
 
+def output_file(run_dir: Path, record: dict, stream: str) -> Path:
+    """按已校验的 run_dir、命令快照 record 和双流名返回固定路径；越界或链接抛 StorageError。"""
+    identifier = str(UUID(record["id"]))
+    path = run_dir / "artifacts" / "commands" / identifier / (stream + ".bin")
+    if stream not in {"stdout", "stderr"} or path.resolve() != path or not path.resolve().is_relative_to(run_dir.resolve()):
+        raise StorageError("命令输出路径身份发生变化。")
+    return native_io_path(path)
+
+
+def missing_streams(run_dir: Path, record: dict) -> list[str]:
+    """检查终态 record 在 run_dir 中的双流原件，返回不可用流名；不读取内容或创建文件。"""
+    missing = []
+    if record.get("result"):
+        for stream in ("stdout", "stderr"):
+            try:
+                if output_file(run_dir, record, stream).is_file():
+                    continue
+            except (OSError, RuntimeError, StorageError):
+                pass
+            missing.append(stream)
+    return missing
+
+
 def output_page(run_dir: Path, record: dict, stream: str, offset: int, max_bytes: int) -> dict:
     """读取 record 固定命令目录的 stream 分页；字节游标范围错误抛 TaskError。
 
@@ -48,10 +71,7 @@ def output_page(run_dir: Path, record: dict, stream: str, offset: int, max_bytes
     """
     if stream not in {"stdout", "stderr"} or not 4 <= max_bytes <= 65536 or offset < 0:
         raise TaskError("command_invalid_cursor", "命令输出分页参数无效。")
-    identifier = str(UUID(record["id"]))
-    path = run_dir / "artifacts" / "commands" / identifier / (stream + ".bin")
-    if path.resolve() != path or not path.resolve().is_relative_to(run_dir.resolve()):
-        raise StorageError("命令输出路径身份发生变化。")
+    path = output_file(run_dir, record, stream)
     try:
         with path.open("rb") as handle:
             size = handle.seek(0, 2)
@@ -113,12 +133,12 @@ class CommandController:
             raise TaskError("command_not_found", "该命令不属于本轮执行。")
         return deepcopy(self.records[identifier])
 
-    async def start(self, arguments: "RunCommandArguments") -> dict:
-        """执行已获原参数授权的 arguments，后台返回句柄，同步等待实际结果。
+    async def start(self, arguments: "RunCommandArguments", *, call_id: str) -> dict:
+        """按 call_id 幂等执行已获授权的 arguments，后台返回句柄，同步等待实际结果。
 
         同一模型请求及调用编号只接纳一次；目录被活动命令占用时拒绝。副作用包含进程和输出文件。
         """
-        key = f"{self.context.request_turn}:{self.executor.call_id}"
+        key = f"{self.context.request_turn}:{call_id}"
         identifier = str(uuid5(self.context.manifest.run_id, key))
         if identifier not in self.records:
             if self.workspace in self.gates:
@@ -127,10 +147,12 @@ class CommandController:
             record = {"id": identifier, "run_id": str(manifest.run_id),
                       "parent_run_id": str(manifest.delegation.parent_run_id) if manifest.delegation else None,
                       "member_id": manifest.delegation.team_member_id if manifest.delegation else None,
-                      "call_id": self.executor.call_id, "model_turn": self.context.request_turn,
+                      "call_id": call_id, "model_turn": self.context.request_turn,
                       "workspace": self.workspace, "argv": arguments.argv, "cwd": arguments.cwd,
                       "background": arguments.background, "status": "starting", "pid": None,
                       "created_at": now(), "finished_at": None, "cleanup_status": "not_needed", "result": None}
+            if arguments.probe:
+                record["probe_path"] = arguments.probe.path  # 只显示自测路径，正文保留在原工具参数。
             self.publish(record)
             self.gates[self.workspace] = identifier  # 在首次 await 前占用，避免同事件循环双重启动。
             self.jobs[identifier] = asyncio.create_task(self._run(identifier, arguments))
@@ -153,6 +175,14 @@ class CommandController:
             try:
                 data = await run_command(self.context.manifest.task.workspace, self.context.runs_root, arguments,
                                          runner, self.executor.python_execution, command_id=identifier, on_spawn=spawned)
+            except TaskError as error:
+                if arguments.probe:
+                    record.update(status="failed", finished_at=now(),
+                                  cleanup_status="unknown" if error.code == "issue_cleanup_unknown" else "not_needed")
+                    self.publish(record)
+                    if record["cleanup_status"] == "unknown":
+                        self.context.result.cleanup_status = "unknown"
+                raise
             except asyncio.CancelledError as error:
                 data = getattr(error, "harness_process_result", None)
                 if data is None:

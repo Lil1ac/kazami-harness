@@ -139,12 +139,12 @@ class TeamController:
         if state and (state["workspace"] != str(self.parent.manifest.task.workspace) or state["workspace_identity"] != identity(self.parent.manifest.task.workspace)):
             raise TaskError("team_workspace_changed", "团队所属父目录已改变，请核对现场。")
 
-    async def execute(self, name: str, arguments):
-        """执行经过Schema校验的name/arguments并返回真实回执；管理操作只向负责人开放。"""
+    async def execute(self, name: str, arguments, *, call_id: str):
+        """按 call_id 提交已校验的 name/arguments 并返回回执；独立调用编号为空时另建编号。"""
         if name not in self.names:
             raise TaskError("team_forbidden", "成员只能读取团队或发送协作消息。")
         state = self.snapshot()
-        operation = str(self.parent.manifest.run_id) + ":" + (self.executor.call_id or uuid4().hex)
+        operation = str(self.parent.manifest.run_id) + ":" + (call_id or uuid4().hex)
         if name == "team_get":
             if state:
                 self.store.invalidate(state, {task["id"]: task for task in self.store.work.snapshot(self.session)["items"]})

@@ -1,0 +1,32 @@
+{
+  "active": "pair",
+  "archives": {
+    "C": "81d5d0df25ce1be4e1efb5cb121ead1825e088d5eda3a1609bd2755ea90598b7",
+    "CP": "8791a56e27a8e99f5ded049867fb3bb5e1118d2402f3f4dc3868b2b4ffac87f6"
+  },
+  "batches": [
+    {
+      "arms": [
+        "C",
+        "CP"
+      ],
+      "eligible": 8,
+      "finished": 8,
+      "id": "pair",
+      "kind": "development",
+      "planned": 8,
+      "repeats": 2,
+      "stable": 0,
+      "started": 8
+    }
+  ],
+  "calls": 236,
+  "max_calls": 1920,
+  "max_trials": 32,
+  "protocol": "a4a4254768decf6f44652282cf6918b658109fcbb09c2825b66eb37af0366945",
+  "requested": "ecnu-plus",
+  "started": 8,
+  "state": "stopped",
+  "trials": [],
+  "unsealed": false
+}

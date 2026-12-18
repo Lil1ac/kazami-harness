@@ -15,11 +15,16 @@ import type {
   EventsResponse,
   DiffResponse,
   ProjectReview,
+  IssueReview,
+  IssueDecision,
+  IssueDraft,
+  IssueIntake,
   OptionsResponse,
   RunView,
   DesktopRunSettings,
   ModelProvider,
   CustomProviderSettings,
+  DiscoveredModel,
   ModelProbeResult,
   JobView,
   TaskSnapshot,
@@ -313,12 +318,21 @@ export function saveCustomProvider(definition: CustomProviderSettings, secret?: 
   });
 }
 
-/** 用固定合成消息探测 provider 的 version，返回逐项状态。 */
-export function probeModelProvider(provider: ModelProvider, version: string): Promise<ModelProbeResult> {
-  return request('/api/model-providers/' + provider + '/probe', {
+/** 读取 provider 在 version 对应端点的模型列表；返回 ID 和用途，发现结果由用户选择后保存。 */
+export function discoverModels(provider: ModelProvider, version: string): Promise<{ models: DiscoveredModel[] }> {
+  return request('/api/model-providers/' + provider + '/discover', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ version }),
+  });
+}
+
+/** 用固定合成消息探测已登记连接 provider 的 requestedModel；version 用于校验端点，返回逐项状态。 */
+export function probeModelProvider(provider: ModelProvider, version: string, requestedModel: string): Promise<ModelProbeResult> {
+  return request('/api/model-providers/' + provider + '/probe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ version, requested_model: requestedModel }),
   });
 }
 
@@ -457,6 +471,21 @@ export function createRun(
   });
 }
 
+/** 仅解析 body 原文，signal 可取消当前等待，返回可编辑草稿或必须澄清的问题。 */
+export function understandIssue(body: IssueIntake, signal: AbortSignal): Promise<{
+  draft: IssueDraft | null; // 存在歧义时不会生成半成品工单。
+  questions: string[]; // 用户可在原文或补充栏中逐个回答。
+}> {
+  return request('/api/issues/understand', {
+    method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+}
+
+/** 请求 runId 对应的只读修复报告，signal 用于取消过期轮次读取，不触发模型或测试。 */
+export function getRepairReport(runId: string, signal: AbortSignal): Promise<import('./types').RepairReport> {
+  return request('/api/runs/' + encodeURIComponent(runId) + '/issue/report', { signal });
+}
+
 /** 读取单次任务快照；不会触发模型调用。 */
 export function getRun(runId: string, signal?: AbortSignal): Promise<RunView> {
   return request(`/api/runs/${encodeURIComponent(runId)}`, { signal });
@@ -531,6 +560,35 @@ export function getProjectReview(runId: string, signal?: AbortSignal): Promise<P
   return request(`/api/runs/${encodeURIComponent(runId)}/review`, { signal });
 }
 
+/** 查询 runId 的逐项验证和人工决定，signal 用于离开页面时中断读取。 */
+export function getIssueReview(runId: string, signal?: AbortSignal): Promise<IssueReview> {
+  return request(`/api/runs/${encodeURIComponent(runId)}/issue`, { signal });
+}
+
+/** 以已确认的 version 运行原版本和候选检查；requestId 为同一次操作的重试标识。 */
+export function runIssueChecks(
+  runId: string,
+  version: number,
+  requestId: string,
+  retryTransient = false, // 明确勾选才允许单批一次临时故障重试。
+  dockerImage: string | null = null, // 仅用户确认的本地不可变镜像 ID，null 在本机执行。
+): Promise<IssueReview> {
+  return request(`/api/runs/${encodeURIComponent(runId)}/issue/checks?wait=false`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ version, request_id: requestId, retry_transient: retryTransient, docker_image: dockerImage }),
+  });
+}
+
+/** 将该运行的审阅决定和证据版本交给宿主，返回已保存的工单审阅记录。 */
+export function decideIssue(runId: string, decision: IssueDecision): Promise<IssueReview> {
+  return request(`/api/runs/${encodeURIComponent(runId)}/issue/decision`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(decision),
+  });
+}
+
 /** 读取某运行所属会话，不启动执行；signal只取消HTTP读取。 */
 export function getConversation(runId: string, signal?: AbortSignal): Promise<ConversationView> {
   return request(`/api/runs/${encodeURIComponent(runId)}/conversation`, { signal });
@@ -582,6 +640,7 @@ export function saveProjectSettings(
   command: string,
   seconds: number,
   pythonExecutable = '', // 空白清除项目解释器，按 PATH 查找。
+  projectOptions?: Pick<LocalProjectOption, 'issue_commands' | 'search_provider' | 'issue_auto_repair' | 'issue_repeat_limit'>, // Git 项目的检查和检索实现。
 ): Promise<LocalProjectOption> {
   return request('/api/projects/' + encodeURIComponent(id) + '/settings', {
     method: 'PUT',
@@ -590,6 +649,7 @@ export function saveProjectSettings(
       test_command: command,
       test_timeout_seconds: seconds,
       python_executable: pythonExecutable,
+      ...projectOptions,
     }),
   });
 }

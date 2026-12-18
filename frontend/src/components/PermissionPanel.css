@@ -51,22 +51,24 @@
 }
 .permission-target {
   display: grid;
-  gap: 6px;
-  padding-bottom: 14px;
+  grid-template-columns: 5em minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  padding-bottom: 8px;
 }
 .permission-target > span {
-  font-size: 11px;
   color: var(--muted);
 }
 .permission-path {
-  font: 12px/1.7 var(--code);
+  font: 13px/1.65 var(--code);
+  white-space: pre-wrap;
 }
 .permission-request {
   display: flex;
   flex-direction: column;
-  max-height: min(760px, calc(100svh - 330px));
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  border: 1px solid var(--strong-line);
+  border-radius: 14px;
   background: var(--surface);
   overflow: hidden;
 }
@@ -75,7 +77,7 @@
   min-height: 0;
   min-width: 0;
   padding: 18px 20px;
-  max-height: 55vh;
+  max-height: min(60dvh, 720px);
   overflow: auto;
   overscroll-behavior: contain;
 }
@@ -87,14 +89,52 @@
   margin-bottom: 0;
 }
 .permission-reading .permission-command {
-  margin: 0 0 4px;
+  margin: 0 0 14px;
   border: 1px solid var(--line);
-  padding: 14px;
+  padding: 12px 14px;
+  border-radius: 9px;
+  font-size: 13px;
 }
-.permission-executable {
+.permission-panel .permission-risk {
+  color: var(--warning);
+}
+.permission-request > .permission-risk {
+  padding: 0 var(--review-gutter, 20px) 12px;
+}
+.permission-reading .review-disclosure summary {
+  padding-block: 6px;
+}
+.permission-request .review-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.permission-request .review-note {
+  margin-bottom: 0;
+}
+.permission-request .review-buttons {
+  margin-left: auto;
+}
+.permission-request .review-buttons .ant-btn-text {
   color: var(--muted);
-  font-size: 11px;
-  overflow-wrap: anywhere;
+}
+.permission-request .review-buttons .ant-btn:not(.ant-btn-primary):not(:disabled):hover {
+  color: var(--danger);
+  border-color: currentColor;
+}
+.permission-reading .review-diff {
+  max-height: none;
+}
+.review-line-totals {
+  display: flex;
+  gap: 10px;
+}
+.review-line-totals > :first-child {
+  color: var(--danger);
+}
+.review-line-totals > :last-child {
+  color: var(--success);
 }
 .permission-expired {
   margin: 0;
@@ -120,11 +160,20 @@
   gap: 8px;
 }
 @media (max-width: 600px) {
-  .permission-request {
-    max-height: calc(100svh - 370px);
-  }
   .permission-reading {
     padding: 14px;
+  }
+  .permission-request .review-buttons {
+    width: 100%;
+    gap: 6px;
+    justify-content: flex-end;
+  }
+  .permission-request .review-buttons .ant-btn {
+    padding-inline: 10px;
+  }
+  .permission-request .review-buttons .ant-btn-text {
+    margin-right: auto;
+    padding-inline: 2px;
   }
   .permission-expired {
     padding-inline: 14px;

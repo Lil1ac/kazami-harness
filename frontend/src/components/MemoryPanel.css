@@ -10,13 +10,18 @@
   align-items: center;
 }
 .memory-toolbar {
-  margin-bottom: 20px;
+  margin-bottom: 12px;
+  padding: 12px;
+  border-radius: 13px;
+  background: var(--raised);
 }
-.memory-toolbar > .ant-input {
+.memory-toolbar > :is(.ant-input, .ant-input-affix-wrapper) {
   flex: 1 1 180px;
+  min-width: 0;
 }
 .memory-toolbar > .ant-select {
-  min-width: 120px;
+  flex: 1 1 112px;
+  min-width: 0;
 }
 .memory-row {
   padding: 20px 0;
@@ -35,6 +40,9 @@
   margin: 10px 0;
   overflow-wrap: anywhere;
 }
+.memory-row .memory-actions { margin-top: 12px; gap: 8px; }
+.memory-row .memory-body { font-size: 14px; line-height: 1.8; }
+.memory-panel .memory-row:last-child { border-bottom: 0; }
 .memory-editor {
   display: grid;
   gap: 16px;

@@ -1,0 +1,11 @@
+{
+  "stage": "dev",
+  "sha": "6ba0c9b39b2a42ba25abff5884672c26bb80a0bccedf5479e2bc9c2ceeedeeab",
+  "examples": 8,
+  "slots": 16,
+  "families": 4,
+  "strata": {
+    "real-bad": 4,
+    "real-pass": 4
+  }
+}

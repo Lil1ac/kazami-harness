@@ -1,0 +1,10 @@
+{
+  "stage": "calibrate",
+  "sha": "8c8184c8ce1ea2119a664835d268be2d1156d806892d4b3ce9aaac22a91d7afd",
+  "examples": 10,
+  "slots": 10,
+  "families": 10,
+  "strata": {
+    "control-bad": 10
+  }
+}

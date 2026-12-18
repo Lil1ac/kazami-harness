@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from agent_harness.automations.models import AutomationDefinition, Schedule, GrantRequest, instant, next_time, preview
 from agent_harness.config import load_config, prepare_task
-from agent_harness.context.skill_library import SkillLibrary
+from agent_harness.composition import resolve
 from agent_harness.execution.python import prepare_python_execution
 from agent_harness.execution.scheduling import resources
 from agent_harness.hooks.catalog import discover, HookStore
@@ -35,11 +35,14 @@ def effective_config(host: RunConfig, task) -> RunConfig:
             merged[key] = {**merged[key], **patch.pop(key)}
     merged.update(patch)
     merged["skill_auto"] = False  # 自动化只使用用户授权时固定的显式技能。
-    return load_config(overrides=merged).freeze_models()
+    return load_config(overrides=merged).inherit_generation(host).freeze_models()
 
 
-def environment_snapshot(definition: dict, root: Path, host_config: dict) -> dict:
-    """核对definition实际登记来源及host_config，返回内容指纹；无执行副作用，异常拒绝授权。"""
+def environment_snapshot(definition: dict, root: Path, host_config: dict, approved_config: dict | None = None) -> dict:
+    """用 root 的项目和 host_config 核对 definition，返回环境与指纹。失败时阻止授权。
+
+    approved_config 是已保存的公开运行配置。非空时只对相同模型和端点沿用已审核的采样参数。
+    """
     model = AutomationDefinition.model_validate(definition)
     web = WebConfig.model_validate_json(encode(host_config["web"]))
     host = RunConfig.model_validate_json(encode(host_config["run"]))
@@ -50,9 +53,13 @@ def environment_snapshot(definition: dict, root: Path, host_config: dict) -> dic
     if (model.task.project_id is not None) != hasattr(selected, "test_argv"):
         raise TaskError("automation_source_changed", "自动化来源项目类型发生变化。")
     workspace = selected.path.resolve(strict=True)
-    config = effective_config(host, model.task)
+    from agent_harness.web.project_catalog import project_config
+    config = project_config(effective_config(host, model.task), selected)
+    if approved_config is not None:
+        config = config.inherit_generation(RunConfig.model_validate_json(encode(approved_config)))
     execution = prepare_python_execution(workspace, selected.python_paths, python_executable=selected.python_executable)
-    hooks = discover(workspace, config.hooks, HookStore(root))
+    plan = resolve(config)
+    hooks = discover(workspace, config.hooks, HookStore(root)) if plan.has_service("hooks.factory") else []
     verifier = None
     if model.task.project_id:
         from agent_harness.web.service import WebRunManager
@@ -64,12 +71,15 @@ def environment_snapshot(definition: dict, root: Path, host_config: dict) -> dic
         verifier = prepare_task(model.task.prompt, workspace, item.path, config.limits.verifier_timeout_seconds).verifier
     data = {"path": str(workspace), "identity": directory_identity(workspace), "source_policy": source_policy(selected),
             "resources": resources([workspace], web.serial_resource_groups), "config": config.model_dump(mode="json"),
+            "composition": plan.snapshot()["fingerprint"],
             "python": execution.model_dump(mode="json"), "verifier": verifier.model_dump(mode="json") if verifier else None,
             "hooks": [{key: hook[key] for key in ("key", "fingerprint", "trusted", "enabled")} for hook in hooks],
-            "skills": [item.model_dump(mode="json") for item in SkillLibrary(root, config.skill_roots).load(config.skills)],
+            "skills": [item.model_dump(mode="json") for item in plan.get("skills.library")(root, config.skill_roots).load(config.skills)]
+                     if plan.has_service("skills.library") else [],
             "agents": file_identity(workspace / "AGENTS.md", config.context.max_project_instruction_bytes) if (workspace / "AGENTS.md").exists() else None}
-    # 仅引用的自定义端点参与授权指纹，添加其他服务商不影响现有自动化。
-    host_snapshot = {**host_config, "run": {**host_config["run"], "custom_providers": data["config"]["custom_providers"]}}
+    # 规则审核针对实际会使用的模型。变更其他服务商或宿主默认选择，无须重新审核同一条规则。
+    selected_models = config.model_dump(mode="json", include={"provider", "requested_model", "role_models", "custom_providers", "generation"})
+    host_snapshot = {**host_config, "run": {**host_config["run"], **selected_models}}
     return {**data, "fingerprint": payload_digest({"definition": definition, "environment": data, "host": host_snapshot})}
 
 
@@ -127,6 +137,14 @@ class AutomationService:
         current = datetime.now(UTC)
         body = definition.model_dump(mode="json")
         host = self.host()
+        selected = effective_config(self.manager.run_config, definition.task)
+        versions = selected.model_versions()
+        self.manager.check_model_versions(versions)
+        if definition.task.model_versions is not None and definition.task.model_versions != versions:
+            raise TaskError("model_provider_changed", "所选连接已变更，请刷新后重新保存规则。")
+        # 规则只在用户保存时解析默认模型，之后每次触发都使用审核过的主模型、角色和连接版本。
+        body["task"]["config"].update(selected.model_dump(mode="json", include={"provider", "requested_model", "role_models"}))
+        body["task"]["model_versions"] = versions
         environment = environment_snapshot(body, self.manager.runs_root, host)
         with self.store.transaction() as db:
             if identifier is None:
@@ -156,8 +174,9 @@ class AutomationService:
     def review(self, identifier: str) -> dict:
         """返回identifier当前审核内容与指纹；读取不授予权限，来源变化时展示新内容。"""
         rule = self.read(identifier)
-        environment = environment_snapshot(rule["definition"], self.manager.runs_root, self.host())
-        hooks = discover(Path(environment["path"]), RunConfig.model_validate_json(encode(environment["config"])).hooks, HookStore(self.manager.runs_root))
+        environment = environment_snapshot(rule["definition"], self.manager.runs_root, self.host(), rule["environment"]["config"])
+        config = RunConfig.model_validate_json(encode(environment["config"]))
+        hooks = discover(Path(environment["path"]), config.hooks, HookStore(self.manager.runs_root)) if resolve(config).has_service("hooks.factory") else []
         return {"revision": rule["revision"], "fingerprint": environment["fingerprint"], "path": environment["path"],
                 "config": environment["config"], "verifier": environment["verifier"], "hooks": hooks,
                 "grant": None if not rule.get("grant") else {"commands": rule["grant"]["requested_commands"], "verification": rule["grant"].get("verification") is not None, "hooks": [item["key"] for item in rule["grant"]["hooks"]]}}
@@ -169,7 +188,7 @@ class AutomationService:
         rule = self.read(identifier)
         self.require_revision(rule, request.revision)
         host = self.host()
-        environment = environment_snapshot(rule["definition"], self.manager.runs_root, host)
+        environment = environment_snapshot(rule["definition"], self.manager.runs_root, host, rule["environment"]["config"])
         if environment["fingerprint"] != request.fingerprint:
             raise TaskError("automation_review_changed", "审核期间项目、配置或入口内容已变化，请重新查看。")
         config = RunConfig.model_validate_json(encode(environment["config"]))
@@ -247,7 +266,7 @@ class AutomationService:
                 rule = self.read(identifier, db)
                 self.require_revision(rule, revision)
             if action == "enable":
-                current = environment_snapshot(rule["definition"], self.manager.runs_root, self.host())
+                current = environment_snapshot(rule["definition"], self.manager.runs_root, self.host(), rule["environment"]["config"])
                 if current["fingerprint"] != rule["environment"]["fingerprint"] or rule.get("invalid_reason"):
                     raise TaskError("automation_review_changed", "定义或来源已变化，请重新保存规则并审核。")
                 if rule["definition"]["schedule"]["kind"] == "once" and (rule["next_at"] is None or instant(rule["next_at"]) <= datetime.now(UTC)):
@@ -353,7 +372,7 @@ class AutomationService:
             fire = json.loads(db.execute("SELECT body FROM automation_fires WHERE id=?", (origin["fire_id"],)).fetchone()[0])
         if rule["revision"] != origin["revision"] or rule["grant_generation"] != origin["grant_generation"] or rule.get("invalid_reason") or (not rule["enabled"] and not fire["manual"]):
             raise TaskError("automation_cancelled", "自动化规则已暂停或授权失效。")
-        current = environment_snapshot(rule["definition"], self.manager.runs_root, self.host())
+        current = environment_snapshot(rule["definition"], self.manager.runs_root, self.host(), rule["environment"]["config"])
         if current["fingerprint"] != rule["environment"]["fingerprint"]:
             raise TaskError("automation_source_changed", "自动化项目、宿主或入口内容变化，请重新审核。")
 

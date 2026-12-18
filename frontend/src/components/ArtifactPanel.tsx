@@ -2,7 +2,7 @@ import { useId, useState } from 'react';
 import { Alert, Button, Drawer, Empty, Spin, Tag } from 'antd';
 import { DownloadOutlined, FileTextOutlined, FolderOpenOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
-import { artifactUrl, desktopAction, errorMessage, getOptions, previewArtifact } from '../api';
+import { artifactUrl, desktopAction, errorMessage, getOptions, getRuntime, previewArtifact } from '../api';
 import type { ArtifactRef } from '../types';
 
 /** 展示工作区及运行内产物，预览失败仍允许附件下载；runId 改变时详情页会整体重置。 */
@@ -26,7 +26,23 @@ export function ArtifactPanel({
     queryKey: ['options'],
     queryFn: /* 复用宿主能力缓存以显示原生定位操作。 */ ({ signal }) => getOptions(signal),
   });
-  const selected = selection; // 历史文件来自固定快照，不依赖共享工作树仍然存在。
+  const owner = parentRunId || runId; // 子运行由根轮接口核验归属。
+  const runtime = useQuery({
+    queryKey: ['runtime', owner],
+    queryFn: /* 复用命令视图，避免逐个下载文件来检查可用性。 */ () => getRuntime(owner),
+    enabled: artifacts.some(/* 只对命令原件核对双流。 */ (item) =>
+      item.location === 'run' && item.path.startsWith('artifacts/commands/')),
+    retry: false,
+  });
+  const missing = new Map<string, string>(); // 仅匹配当前运行的已登记引用，预览可以为空。
+  for (const command of runtime.data?.commands || []) {
+    if (command.run_id !== runId) continue;
+    for (const stream of command.missing_streams || []) {
+      const path = command.result?.[`${stream}_ref`];
+      if (path) missing.set(path, command.result?.[stream] || '');
+    }
+  }
+  const selected = selection?.location === 'run' && missing.has(selection.path) ? null : selection;
   const preview = useQuery({
     queryKey: ['artifact', runId, parentRunId, selected?.location, selected?.path],
     queryFn: /* 仅选中后读取有界文本。 */ () => previewArtifact(runId, selected!, parentRunId),
@@ -64,7 +80,18 @@ export function ArtifactPanel({
       )}
       <ul className="artifact-list">
         {artifacts.map(
-          /* 相对位置与路径共同形成唯一键。 */ (artifact) => (
+          /* 不把可能已截断的历史文本作为原始附件提供。 */ (artifact) =>
+            artifact.location === 'run' && missing.has(artifact.path) ? (
+              <li key={`run:${artifact.path}`}>
+                <FileTextOutlined />
+                <div>
+                  <span className="muted artifact-location">
+                    {artifact.kind} · 原件不可用，仅显示执行时保存的预览
+                  </span>
+                  <pre className="file-preview">{missing.get(artifact.path) || '此流暂无预览'}</pre>
+                </div>
+              </li>
+            ) : (
             <li key={`${artifact.location}:${artifact.path}`}>
               <FileTextOutlined />
               <div>

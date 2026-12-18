@@ -76,12 +76,12 @@ class ReferencePreview(DataModel):
 
 def check_reference_budget(task: TaskSpec, max_input_bytes: int) -> None:
     """以真实模型编码检查 task 的新增用户消息；max_input_bytes 为整体预算，超限在入队前拒绝。"""
-    if not task.file_references:
+    if not task.file_references and task.issue is None:
         return
     message = {"messages": [{"role": "user", "content": task.user_content()}], "tools": []}
     size = len(json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     if size > max_input_bytes:
-        raise TaskError("reference_input_budget", "任务与文件引用超出模型输入预算，请缩小行段或移除引用。")
+        raise TaskError("reference_input_budget", "任务内容超出模型输入预算，请缩短工单或项目文件引用。")
 
 
 class FileReferenceSource:
@@ -251,6 +251,8 @@ async def reference_source(manager: "WebRunManager", target: ReferenceTarget) ->
         manager.conversations._ready(history)
         return FileReferenceSource(manager, history.manifest.task.workspace, str(target.run_id))
 
+    if manager.worker and (target.execution_mode != "isolated" or target.project_id not in manager.worker.projects):
+        raise TaskError("worker_scope", "执行节点只接受已登记项目的固定提交引用。")
     identifier = target.project_id or target.workspace_id
     sources = manager.catalog.project_presets() if target.project_id else manager.catalog.workspace_presets()
     selected = next((item for item in sources if item.id == identifier), None)

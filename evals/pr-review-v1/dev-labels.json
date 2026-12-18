@@ -1,0 +1,38 @@
+{
+  "bad": [
+    [
+      126,
+      "sklearn/feature_selection/_sequential.py",
+      265,
+      269,
+      "cv 是整数时会走到 list(cv)，常用的 cv=5 和默认的整数配置都会抛出 TypeError，特征筛选在切分前终止。"
+    ],
+    [
+      145,
+      "sphinx/util/inspect.py",
+      525,
+      528,
+      "仅用仅限位置参数个数对齐 defaults，漏掉后面的普通参数。对于 (a,b=0,/,c=1) 会给 a 错配默认值并把 c 的值错配给 b。"
+    ],
+    [
+      55,
+      "django/db/models/base.py",
+      435,
+      445,
+      "只在模型初始化时解包枚举，没有修正枚举成员本身的字符串转换。直接对 Choices 成员求 str 仍拿不到其实际取值。"
+    ],
+    [
+      90,
+      "sphinx/util/typing.py",
+      68,
+      79,
+      "把模块命名空间传给 get_type_hints 仍未把 autodoc_type_aliases 传入 description 的签名解析入口，别名会被展开，描述文本不符合配置。"
+    ]
+  ],
+  "good": [
+    40,
+    142,
+    130,
+    62
+  ]
+}

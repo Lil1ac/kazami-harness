@@ -1,5 +1,4 @@
 /** Python 数据模型的浏览器表示；字段名与后端持久化及 HTTP 契约保持一致。 */
-export type ToolName = 'read_file' | 'search_files' | 'write_file' | 'edit_file' | 'run_command';
 
 /** 宿主固定的自动化执行来源，页面不能在普通任务请求中构造。 */
 export interface AutomationOrigin {
@@ -151,7 +150,7 @@ export interface ContextPolicy {
   load_project_instructions: boolean; // true 时加载实际工作区根目录的 AGENTS.md。
   max_input_bytes: number; // 消息和工具定义序列化后的整体输入字节上限。
   max_project_instruction_bytes: number; // 项目指令文件原始 UTF-8 字节上限，超限不截断。
-  compression: 'off' | 'window' | 'masking' | 'hybrid'; // 宿主选择的压缩策略。
+  compression: 'off' | 'window' | 'masking' | 'hybrid' | 'scoped'; // scoped 额外使用同一 Agent 的子任务边界和内容去重。
   root_handoff?: boolean; // 根 Run 末轮收尾试点，缺省沿用常规执行。
   root_handoff_after_input_rejection?: boolean; // 试验策略允许普通输入被拒后尝试紧凑收尾。
   budget_projection?: boolean; // hybrid 的整体字节预算投影是否启用。
@@ -201,7 +200,7 @@ export interface WorkSummary {
 
 /** 原始消息半开区间上的持久输入变换。 */
 export interface ContextAction {
-  kind: 'offload' | 'mask' | 'summary' | 'summary_failed'; // 实际变换种类。
+  kind: 'offload' | 'mask' | 'summary' | 'summary_failed' | 'scope_fold' | 'deduplicate'; // 实际变换种类。
   model_turn: number; // 对应拟请求轮次。
   before_bytes: number; // 变换前整体字节。
   after_bytes: number; // 变换后整体字节。
@@ -211,6 +210,26 @@ export interface ContextAction {
   reference: string; // Agent可回读的引用。
   summary: WorkSummary | null; // 仅成功摘要携带。
   reason: string | null; // 失败原因。
+  scope_id?: string | null; // 折叠所属子任务编号。
+  duplicate_of?: number | null; // 去重锚定的较早原始工具结果索引。
+}
+
+/** 同一 Agent 的嵌套工作范围，取自实际的开闭工具回执。 */
+export interface WorkScope {
+  scope_id: string; // 跨续聊稳定的范围编号。
+  parent_id: string | null; // 顶层为空，子范围指向父任务。
+  title: string; // 该范围所处理的问题。
+  task_id: string | null; // 可选的任务清单项。
+  result: string | null; // 空表示进行中，关闭后为 Agent 提交的结论。
+  reference: string | null; // 已归档的原始过程，空表示没有发布引用。
+}
+
+/** 已成功取回的一页历史证据，不重复下发正文。 */
+export interface ContextRead {
+  seq: number; // 回读工具结果的事件序号。
+  reference: string; // 当次实际读取的不可变历史引用。
+  offset: number; // 已读取的原文字节起点。
+  next_offset: number; // 本页末尾之后的第一个字节。
 }
 
 /** 宿主发现的技能选项；不可用项仍保留受控说明，页面不能修改来源。 */
@@ -259,12 +278,19 @@ export interface SkillFailure {
 
 /** 后端从完整轨迹聚合的上下文快照，不依赖浏览器当前保留的事件窗口。 */
 export interface ContextView {
+  scopes: WorkScope[]; // 含本轮继承的子任务，按开启顺序。
+  reads: ContextRead[]; // 本轮最近的成功回读，按事件顺序。
   memory?: MemorySnapshot | null; // 本轮固定记忆及真实回读；缺失时不从当前库猜测。
   instruction: ProjectInstructionSnapshot; // 本次实际加载的项目规则及错误。
   last_check: ContextCheck | null; // 最近一次预算检查，尚未检查时为 null。
   serialization: 'json_utf8_v1'; // 输入大小度量协议版本。
   actions?: ContextAction[]; // 最近50条变换，旧记录可缺省。
   action_count?: number; // 全部变换数，包含失败。
+  offload_count?: number; // 整段输出外置次数，包括提取关键行的命令。
+  deduplicate_count?: number; // 整段实际完成的重复输出折叠次数。
+  read_count?: number; // 本段归档原文的成功回读页数，不受详情展示条数限制。
+  prompt_cache_hit_tokens?: number | null; // 供应商实报的本段缓存命中输入；任一请求缺细分则留空。
+  prompt_cache_miss_tokens?: number | null; // 同一批请求的未命中输入；未知与实报零值分开。
   summary_calls?: number; // 已开始摘要次数，包含失败/取消。
   skills?: SkillSnapshot[]; // 本轮固定的实际技能快照；旧记录缺省时不推断。
   skill_resources?: SkillResourceSnapshot[]; // 本轮实际读取的技能资料。
@@ -296,7 +322,7 @@ export interface RunConfig {
   planning_policy: 'auto' | 'required'; // 宿主只读策略，required时自动入口也必须先批准，浏览器不能覆盖。
   auto_repair: boolean; // 公开项目测试失败时最多自动修复两次，默认关闭，不重置预算。
   role_models: RoleModels; // 宿主或新会话固定的角色覆盖。
-  tools: ToolName[]; // 本次任务允许使用的工具集合。
+  tools: string[]; // 本次任务允许使用的工具集合。
   system_prompt: string; // 服务端系统提示词，只读展示。
   skill_roots?: string[]; // 宿主登记技能集合目录，只读且不能通过页面覆盖。
   skills?: string[]; // 本次选择的技能名称；空列表明确表示不加载。
@@ -359,6 +385,12 @@ export interface VerificationAttempt {
 
 /** 当前或最终执行结果；执行、验收和清理状态必须分别解释。 */
 export interface RunResult {
+  issue_prior_commands?: RepairReport['commands']; // 同一工单本次审批接续前的已执行命令。
+  issue_build_attempts?: (VerificationAttempt & { run_id: string })[]; // 自动发现的独立构建历史，不能充当项目测试。
+  issue_prior_attempts?: (VerificationAttempt & { run_id: string })[]; // 审批前的测试记录，不是本轮通过凭证。
+  issue_baseline?: VerificationResult | null; // 普通修复首次改动前的实际进程回执。
+  issue_baseline_run_id?: string | null; // 发生权限续轮时标明基线来源。
+  issue_coverage_requested?: boolean; // 宿主是否已要求模型追加针对本工单的测试。
   hooks: import('./hookTypes').HookSnapshot; // 当轮固定生命周期扩展证据。
   team?: TeamState | null; // 当轮固定团队事实，历史不回查新轮。
   permissions: PermissionState; // 本轮权限和动作等待的固定事实。
@@ -377,6 +409,7 @@ export interface RunResult {
   stop_reason: string | null; // 宿主结束原因码。
   model_turns: number; // 已发起的逻辑模型轮次。
   http_attempts: number; // 实际 HTTP 尝试次数，含重试。
+  connect_retries: number; // 请求发送前的额外建连，独立于生成轮次与 HTTP 尝试。
   tool_calls: number; // 已接纳的工具调用次数。
   final_answer: string | null; // 最终模型原文，界面按受限Markdown展示。
   response_model?: string | null; // 供应商最近一次执行响应的实际模型。
@@ -523,8 +556,22 @@ export interface JobRecovery {
 
 /** 已接纳的后台运行请求；run_id 建立前也能定位作业。 */
 export interface JobView {
+  worker_id?: string | null; // 接纳此作业的执行节点，普通本机作业不填。
+  sandbox_image?: string | null; // 节点命令的固定 Linux 镜像内容 ID。
+  docker_image?: string | null; // 工单验收批次使用的本地 Linux 镜像 ID，null 表示本机。
+  guidance?: {
+    epoch: number; // 入队时冻结的项目代次。
+    digest: string; // 已获批准的触发条件与执行步骤摘要。
+    evolution: string; // 手动启用该策略的进化任务。
+  } | null;
+  created_at?: string; // 宿主接纳时的 ISO 时间；缺失时界面省略时间。
   automation?: AutomationOrigin; // 宿主自动化来源，普通作业省略。
-  kind?: 'integration' | 'memory_consolidation'; // 成果或记忆作业复用队列；普通模型运行省略。
+  kind?: 'integration' | 'memory_consolidation' | 'issue_validation' | 'forge' | 'evaluation'; // 验收、成果和记忆作业共用队列。
+  lab_id?: string; // 评测作业关联的实验或进化编号。
+  evolution_target?: 'repair' | 'review'; // 决定自进化作业的详情分区。
+  evolution_id?: string; // 仅进化作业具备，控制入口归属该任务。
+  issue_id?: string; // 作业所属的工单，在首轮入队时已经固定。非工单任务可为空。
+  phase?: string; // 验收作业当前命令与副本阶段。
   memory_state?: string; // 整理作业的当前草案阶段。
   memory_usage?: MemoryUsage; // 整理模型返回的已知 token 计数。
   memory_usage_complete?: boolean; // 失败或断流时可能只有部分用量。
@@ -656,8 +703,144 @@ export interface PythonExecution {
   python_paths: string[]; // 当轮固定的源码导入目录，工作区根目录优先。
 }
 
+/** 用户确认的单条验收条件；修订已有条件时保留编号。 */
+export interface IssueCriterion {
+  id: string; // 工单内的稳定编号，排序和修订均不重新生成。
+  text: string; // 用户可以观察的预期行为。
+  checks: string[]; // 项目登记的多个检查名，全部通过才算修复，空列表表示待补检查。
+}
+
+/** 首轮和普通续轮共用的工单正文，原始描述由首轮 prompt 保存。 */
+export interface IssueDraft {
+  repair_limit?: number; // 公开回归、差分验收与 CI 共用的返修次数上限，未指定时为 2。
+  delivery?: IssueDelivery; // 人工设定的交付范围；省略表示不限定路径且可提交测试。
+  verification_mode: 'standard' | 'strict'; // 普通修复由宿主选择测试，严格验收使用固定检查。
+  actual: string; // 报告中的实际表现。
+  expected: string; // 期望恢复的行为。
+  steps: string; // 复现步骤，未知时可为空。
+  affected_version?: string; // 报告提及的版本，最多 200 字，不影响工作树的提交基线。
+  constraints?: string; // 修复时需要遵守的已知约束，未提供时留空，最多 2000 字。
+  criteria: IssueCriterion[]; // 最多十二项独立验收条件。
+}
+
+/** 只约束最终补丁，临时自测可在独立目录运行。 */
+export interface IssueDelivery {
+  paths: string[]; // 仓库相对路径，目录以斜杠结尾，空数组表示不限定。
+  tests: boolean; // 关闭时常规测试文件不能进入候选。
+}
+
+/** 只读理解请求，工单页默认使用当前主模型，新任务页可指定模型与端点版本。 */
+export interface IssueIntake {
+  project_id: string; // 已登记的 Git 仓库编号。
+  description: string; // 原文及用户明确选择的补充材料。
+  verification_mode: IssueDraft['verification_mode']; // 模型不可修改该选择。
+  model?: ModelSelection; // 只含连接编号和模型名。
+  model_version?: string; // 提交时核对连接是否变更。
+}
+
+/** 固定在隔离工作树上的公开验证计划。 */
+export interface IssueWorkflow {
+  source: 'registered' | 'discovered' | 'none'; // 项目配置、自动发现或无入口。
+  command: string[]; // 公开测试参数。
+  tests: string[]; // 仓库内已有的测试文件样例。
+  build: string[]; // 宿主自动选择的独立构建命令。
+  unavailable: string[]; // 缺少受控启动器的入口，需人工核对。
+  repeat_limit: number; // 停止自动返修所需的连续相同失败次数。
+}
+
+/** 报告中经宿主脱敏、截断的单次进程执行结果。 */
+export interface RepairExecution {
+  status: VerificationResult['status']; // 未执行时整条回执为 null。
+  reason: string; // 环境受阻、空套件等原因与断言失败区分。
+  exit_code: number | null; // 无退出码时不推断成功。
+  elapsed_ms: number; // 进程实际耗时，单位毫秒。
+  output: string; // 脱敏的输出尾部。
+  truncated: boolean; // 是否仅包含部分输出。
+}
+
+/** 对单个候选和审阅版本派生的修复报告，模型判断与执行证据分开呈现。 */
+export interface RepairReport {
+  run_id: string; // 候选运行编号。
+  version: number; // 审阅版本，变化后须重新核对。
+  mode: IssueDraft['verification_mode']; // 当前修复策略。
+  analysis: { cause: string; change: string; risk: string }; // 从模型回答中摘取的描述。
+  files: ProjectReview['files']; // 相对原始提交的文件变化。
+  test_files: string[]; // 新增或改动的测试路径。
+  source: IssueWorkflow['source']; // 实际项目回归入口的来源。
+  command: string; // 可公开展示的参数，未配置时为空。
+  build_command: string; // 独立构建命令，未发现时为空。
+  build_attempts: { attempt: number; result: RepairExecution; run_id: string }[]; // 各次构建回执与来源。
+  baseline: RepairExecution | null; // 普通工单修复前的项目测试。
+  baseline_run: string | null; // 权限续轮时标注原始运行。
+  attempts: { attempt: number; result: RepairExecution; run_id: string }[]; // 首次和返修后的实测结果及所属运行。
+  regression: RepairExecution | null; // 最终回归，未执行时为空。
+  commands: { command: string; exit_code: number | null; ok: boolean; run_id: string }[]; // 受控命令的终态回执与来源。
+  repair_attempts: number; // 当前运行段实际消耗的自动返修次数。
+  stop_reason: string | null; // 结束原因。
+  unverified: string[]; // 未取得逐项对照的预期行为。
+  gaps: string[]; // 证据缺口和需要人工处理的事项。
+  outside?: string[]; // 违反范围的完整文件列表，含重命名源路径。
+  requires_ack: boolean; // 未选到独立检查的普通工单需要显式确认。
+  can_approve: boolean; // 后端按当前候选和权限预检。
+  blocked: string; // 无法批准的具体原因。
+  accepted: boolean; // 此版本是否有人明确确认风险。
+}
+
+/** 随当次运行冻结的工单与检查定义。 */
+export interface RunIssue extends IssueDraft {
+  matched?: Record<string, string>; // 普通模式按验收条件编号唯一匹配的检查名。
+  id: string; // 跨轮稳定工单编号。
+  revision: number; // 用户修订后的工单版本。
+  description: string; // 创建工单时的原始描述。
+  commands: Record<string, string[]>; // 按检查名固定的已解析参数，审批时完整展示。
+  timeout_seconds: number; // 每次检查允许执行的秒数。
+}
+
+/** 宿主在相同入口取得的两份验收证据。 */
+export interface IssueCheck {
+  criterion_id: string; // 绑定当前工单条件。
+  check: string | null; // 与条件编号共同定位检查结果，未绑定条件的占位结果为空。
+  argv: string[]; // 实际生效的参数列表。
+  status: 'passed' | 'failed' | 'not_reproduced' | 'blocked' | 'unverified'; // 综合判定。
+  reason: string; // 验收判定的稳定原因码。
+  baseline: VerificationResult | null; // 原始提交实测，未执行时为空。
+  candidate: VerificationResult | null; // 候选快照实测，未执行时为空。
+}
+
+/** 写入审阅决定时同时附上页面见到的版本，避免批准过期证据。 */
+export interface IssueDecision {
+  accept_unverified?: boolean; // 只在普通模式人工确认风险并批准时发送。
+  version: number; // 读取证据时的记录版本。
+  category?: '验收遗漏' | '交付越界' | '回归问题' | '实现质量' | '需求变更'; // 退回可选，需求变化不作为修复失败证据。
+  decision: 'approve' | 'return' | 'defer'; // 批准、退回、暂缓。
+  note: string; // 退回理由必填，其他决定可省略文字。
+}
+
+/** 单次候选的完整审阅记录，不能跨运行复用。 */
+export interface IssueReview {
+  accept_unverified?: boolean; // 仅表示本版补丁的人工确认，不能作为测试通过证据。
+  docker_image?: string | null; // 本批原版与候选共用的容器环境，未执行时可缺省。
+  phase?: string; // 当前验证阶段。
+  job_status?: string; // 持久作业状态，与条件通过情况分离。
+  steps?: {name:string;side:'baseline'|'candidate';at:string;result:VerificationResult|null}[]; // 每项开始和完成回执。
+  repair?: {eligible:boolean;remaining:number;reason:string;failures:{id:string;kind:string;detail:string;fingerprint:string}[]}; // 宿主分类和剩余返修预算。
+  checking: boolean; // 宿主正在执行本轮检查，重新进入页面后继续轮询。
+  error: string | null; // 最近检查中断或报告存储异常时的可操作说明。
+  check_request_id?: string; // 最近一次明确确认的批次，未检查时省略。
+  version: number; // 检查或决定变更后递增。
+  checks: IssueCheck[]; // 尚未触发检查时为空。
+  category?: IssueDecision['category'] | null; // 当前决定的人工分类，独立于实际检查结果。
+  decision: IssueDecision['decision'] | null; // 没有决定时为空。
+  note: string; // 已记录的说明或返修要求。
+  patch_sha256: string | null; // 本次被检查的补丁摘要。
+}
+
 /** API 统一任务视图；运行快照不随当前项目配置改变。 */
 export interface RunView {
+  issue_workflow?: IssueWorkflow | null; // 严格工单和其他任务留空。
+  issue?: RunIssue | null; // Git 工单任务的固定修订，普通任务为空。
+  composition: import('./composition').CompositionSnapshot; // 固定在本次运行的插件来源和版本。
+  tool_sources?: Record<string, string> | null; // 启动时实际提供给本轮的工具及其实现。
   automation?: AutomationOrigin | null; // 首轮及人工接续的规则/触发来源，普通运行为空。
   run_id: string; // 可用于详情路由及订阅的 UUID。
   prompt: string; // 原始任务描述。
@@ -728,7 +911,7 @@ export interface ProjectReview {
   worktree: string; // 本任务独立工作树目录。
   status: 'pending' | 'kept' | 'discarded'; // 等待人工决定、保留或丢弃，独立于测试状态。
   snapshot_status: 'pending' | 'ready' | 'error'; // 补丁证据是否完成，未完成不能做审阅决定。
-  files: { path: string; status: 'added' | 'modified' | 'deleted' | 'renamed'; binary: boolean }[]; // 相对基线的增改删及二进制标记。
+  files: { path: string; previous_path?: string | null; status: 'added' | 'modified' | 'deleted' | 'renamed'; binary: boolean }[]; // 相对基线的完整变更，重命名额外保留源路径。
   patch_available: boolean; // 是否可以下载运行记录内保存的完整补丁。
   warnings: string[]; // 快照或清理过程的受控说明。
 }
@@ -763,11 +946,27 @@ export interface LocalProjectOption {
   head_commit?: string | null; // 当前Git提交。
   test_argv?: string[]; // 已固定的测试程序与参数；空数组表示未配置。
   test_command?: string; // 编辑用测试命令。
+  issue_auto_repair?: boolean; // 每次手动验收最多接续一次行为返修。
+  issue_repeat_limit?: number; // 连续相同故障的停止阈值。
+  issue_commands?: Record<string, string>; // 用户登记的逐项检查名称与命令行。
+  search_provider?: 'text' | 'python' | null; // 项目检索实现，空值跟随宿主。
   test_timeout_seconds?: number; // 项目测试的秒级期限。
 }
 
 /** 启动能力选项；密钥仅返回是否配置，不返回值。 */
+/** 网关返回的节点公开能力，固定到本次连接，不向网页传递认证信息。 */
+export interface WorkerNode {
+  id: string; // 启动连接时指定并由上游核对的名称。
+  role: 'operator' | 'viewer'; // 操作者可以投递，观察者只可查询。
+  image: string; // 命令、回归和验收都会进入同一固定镜像的独立容器。
+  projects: string[]; // 由节点维护者登记的完整项目编号。
+  protocol: number; // 网关与节点公开数据格式版本。
+}
+
 export interface OptionsResponse {
+  node?: WorkerNode; // 仅托管连接提供，缺省为普通本机运行。
+  composition: import('./composition').CompositionSnapshot; // 当前宿主启动时生效的插件组合。
+  tool_catalog: { id: string; label: string; plugin: string }[]; // 可被用户选择的基础工具目录。
   mcp_tools?: import('./mcpTypes').McpToolOption[]; // 当前宿主已审核启用的动态工具目录。
   desktop?: DesktopSettings; // 原生桌面宿主能力；独立浏览器服务不提供。
   recent_projects: LocalProjectOption[]; // 用户目录与宿主初始项目，按最近打开排序。
@@ -792,8 +991,18 @@ export interface CustomProviderSettings {
   base_url: string; // 兼容接口根地址。
   default_model: string; // 默认模型 ID。
   models: string[]; // 同连接登记的其他模型，默认模型单独保存。
+  model_kinds?: Record<string, ModelKind>; // 已登记模型的用途，未标注的手工条目默认对话。
   auth: 'bearer' | 'none'; // 本机回环可免密。
   enabled: boolean; // 是否接受新任务和续跑。
+}
+
+/** 原生接口用途；服务商未标注的新模型需让用户分类后再加入对话选择器。 */
+export type ModelKind = 'chat' | 'embedding' | 'rerank' | 'image' | 'tts' | 'decision' | 'unknown';
+
+/** 从当前连接的远端目录发现的一条模型记录。 */
+export interface DiscoveredModel {
+  id: string; // 调用服务商时使用的完整标识。
+  kind: ModelKind; // 已知用途或待分类，发现本身不修改已保存的目录。
 }
 
 /** 固定合成请求的探测结果，正文与供应商原始错误不会回传。 */
@@ -814,7 +1023,7 @@ export interface DesktopSettings {
 /** 桌面跨启动保存的运行设置；不含技能选择、内部策略和任何凭据。 */
 export interface DesktopRunSettings extends Pick<RunConfig, 'provider' | 'requested_model'> {
   role_models: RoleModels; // 后续会话的独立角色模型。
-  tools: ToolName[]; // 默认工具权限。
+  tools: string[]; // 默认工具权限。
   limits: Pick<RunLimits, 'max_model_turns' | 'max_tool_calls' | 'run_timeout_seconds'>; // 三项总体预算。
 }
 
@@ -824,10 +1033,10 @@ export interface ConfigOverrides {
   permission_mode?: PermissionMode; // 仅覆盖下一轮会话模式，不接受宿主策略。
   memory?: Pick<MemoryPolicy, 'use' | 'capture'>; // 下一 Run 的两个选择，不允许修改内部记忆预算。
   auto_repair?: boolean; // 本轮明确开启/关闭自动修复；缺省继承宿主或前轮。
-  provider?: ModelProvider; // 新会话可与模型一起覆盖，续轮固定。
+  provider?: ModelProvider; // 新会话和普通续轮可与模型一起指定，审批与恢复沿用原连接。
   requested_model?: string; // 缺省沿用宿主模型。
   role_models?: RoleModels; // 新会话角色覆盖，空映射代表全部继承。
-  tools?: ToolName[]; // 缺省沿用宿主工具。
+  tools?: string[]; // 缺省沿用宿主工具。
   skills?: string[]; // 缺省继承宿主或前轮选择，[] 明确清空。
   skill_auto?: boolean; // 缺省继承，False 对应关闭本轮自动启用。
   limits?: Partial<RunLimits>; // 仅覆盖明确填写的预算字段。
@@ -874,6 +1083,7 @@ export interface ProjectFilePreview {
 
 /** 提交任务的受控 HTTP 请求体；不支持模型密钥或任意验收命令。 */
 export type CreateRunRequest = {
+  issue?: IssueDraft; // 仅允许在 Git 隔离模式提交，检查只能引用登记名称。
   mode?: 'auto' | 'plan'; // 自动允许Agent主动规划；plan明确要求先规划。
   prompt: string; // 非空任务文本。
   execution_mode?: 'local' | 'isolated'; // 默认所选目录；isolated 仅用于主动创建 Git 工作树。
@@ -904,6 +1114,7 @@ export interface EventsResponse {
 
 /** 用户追加要求；请求编号在网络重试时保持，避免重复修改。 */
 export interface FollowupRequest {
+  issue?: IssueDraft; // 普通续轮修订；未提供时沿用父轮工单。
   resume?: boolean; // 仅安全暂停接续；沿用原预算，不与配置或批准决定混用。
   action_decision?: ActionDecision; // 与计划决定及配置覆盖互斥的动作审批。
   mode?: 'auto' | 'plan'; // auto不解除待批准状态；plan明确重新规划。
@@ -911,6 +1122,7 @@ export interface FollowupRequest {
   request_id: string; // 浏览器生成的 UUID。
   prompt: string; // 本次新增要求。
   config?: ConfigOverrides; // 默认沿用前轮，可用当前配置草稿覆盖。
+  model_versions?: Record<string, string>; // 显式切换时冻结用户选择的端点版本，供宿主在接纳时核对。
   file_references?: ProjectFileReference[]; // 普通续轮的已核对项目文件或行段。
 }
 
@@ -965,6 +1177,7 @@ export interface ConversationSource {
 
 /** 最新轮的有界导航状态，不携带完整回答和工具记录。 */
 export interface ConversationRunState {
+  issue: boolean; // 工单会话的独立测试结果是项目回归，不能用来推断工单已修复。
   execution_status: ExecutionStatus; // 最新轮执行结果。
   validation_status: ValidationStatus; // 最新轮独立验收结果。
   cleanup_status: CleanupStatus; // 最新轮清理结果。

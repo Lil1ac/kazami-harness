@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, Checkbox, Input, Modal, Select } from 'antd';
+import { BookOutlined } from '@ant-design/icons';
 import { Link } from 'react-router';
 import { errorMessage, getMemories, getMemoryRevisions, mutateMemory } from '../api';
 import type { ApiError } from '../api';
@@ -513,6 +514,7 @@ export function MemoryPanel({
   const scope = projectId
     ? 'projects/' + encodeURIComponent(projectId)
     : 'runs/' + encodeURIComponent(runId!);
+  const [modal, dialogHost] = Modal.useModal(); // 确认框继承本页的主题和中文环境，离开面板时一起卸载。
   const [query, setQuery] = useState(''); // 显式内容过滤。
   const [type, setType] = useState<string | undefined>(); // 仅分类筛选。
   const [status, setStatus] = useState<string | undefined>('active'); // 项目默认有效条目，候选模式由后端固定。
@@ -559,6 +561,7 @@ export function MemoryPanel({
   }
   return (
     <section className="memory-panel" aria-label={projectId ? '项目记忆管理' : '记忆候选'}>
+      {dialogHost}
       {projectId && (
         <div className="memory-toolbar">
           <Input
@@ -673,7 +676,7 @@ export function MemoryPanel({
                     disabled={mutation.isPending}
                     onClick={
                       /* 删除须明确说明历史快照仍保留。 */ () =>
-                        Modal.confirm({
+                        modal.confirm({
                           title: '删除这条项目记忆？',
                           content: '后续运行不再使用，已有运行快照仍保留。',
                           onOk: /* 决定使用当前版本。 */ () => decide(item, 'delete'),
@@ -724,7 +727,7 @@ export function SaveMemoryButton({ runId, text }: { runId: string; text: string 
   return (
     <>
       <button type="button" onClick={/* 用户仍可精简消息正文后保存。 */ () => setOpen(true)}>
-        保存为项目记忆
+        <BookOutlined aria-hidden="true" /> 保存为项目记忆
       </button>
       {open && (
         <MemoryEditor

@@ -27,6 +27,7 @@ import { ConversationPanel } from '../components/ConversationPanel';
 import type { ConversationComposerHandle } from '../components/ConversationPanel';
 import { RunInspector } from '../components/RunInspector';
 import type { ConversationView, RunView } from '../types';
+import './ConversationWorkspace.css';
 
 /** 根据1100px断点选择侧栏或抽屉；订阅仅影响布局，卸载释放监听。 */
 function useNarrowWorkspace(): boolean {
@@ -333,6 +334,7 @@ function SessionWorkspace({
   const title = conversation.title; // 所有入口共享后端有效标题，改名不改原消息。
   const inspector = latest ? (
     <RunInspector
+      hostComposition={options.data?.composition}
       selectedId={selectedId}
       latest={latest}
       liveEvents={events}
@@ -351,7 +353,7 @@ function SessionWorkspace({
           ? continueFromError
           : undefined
       }
-      readOnly={conversation.management.state !== 'active'}
+      readOnly={options.data?.node?.role === 'viewer' || conversation.management.state !== 'active'}
       onShowDecision={/* 打开同一个决定抽屉，详情视图退出。 */ () => showDecision()}
     />
   ) : null;
@@ -380,7 +382,9 @@ function SessionWorkspace({
         </Link>
         <div className="session-heading">
           <h1 title={title}>{title}</h1>
-          {latest?.automation && <Link to="/automations">来自自动化 · 查看规则与触发历史</Link>}
+          {latest?.issue && <Link to={'/issues/' + latest.issue.id}>返回工单</Link>}
+          {latest?.issue && <Link to={'/evaluations?lab=history&issue='+latest.issue.id+'&project='+encodeURIComponent(latest.project?.project_id || '')}>工单复盘</Link>}
+          {options.data?.node?.role !== 'viewer' && latest?.automation && <Link to="/automations">来自自动化 · 查看规则与触发历史</Link>}
           <p>
             {conversation.management.assigned_project?.label || '未分组'}
             <span>·</span>
@@ -481,6 +485,11 @@ function SessionWorkspace({
           events={events.timeline}
           skills={options.data?.skills || []}
           mcpTools={options.data?.mcp_tools || []}
+          modelProviders={options.data?.model_providers}
+          issueCommands={options.data?.recent_projects.find(
+            /* 只使用工单工作树所属项目的检查目录。 */ (project) => project.id === latest?.project?.project_id,
+          )?.issue_commands}
+          composition={options.data?.composition}
           onInspect={inspect}
           decisionOpen={decisionOpen}
           onShowDecision={showDecision}

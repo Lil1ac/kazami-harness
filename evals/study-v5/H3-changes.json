@@ -1,0 +1,25 @@
+{
+  "after": "H3",
+  "before": "H0",
+  "changes": {
+    "src/agent_harness/runtime/progress.py": {
+      "current": "d300048183c95898e39c32e5e5fc6658c583f6cf5eb108eb147cd06ae80c2368",
+      "previous": "374b1b7bd7caebc4e47b154d94f1dc91760d512a4ae72363397b2352c25d2e57"
+    },
+    "src/agent_harness/runtime/tool_batch.py": {
+      "current": "d43e8adeea7017255effd4b0a8ce7dbcabb2db5d0837daacbd1aefbeb48bf11c",
+      "previous": "0ca710905cc4e749801186cdae244fb6e877db087cd07350a7f50c5be1e30c67"
+    },
+    "tests/runtime/test_delivery_budget.py": {
+      "current": "a76a1dc0708f2a39893a7df1ff22a80bcc39c4d360a9c34e24bb4a3bbf0b4aed",
+      "previous": null
+    }
+  },
+  "evidence": {
+    "after.zip": "416a7b95d350fe216578b5fda4600c6bce471438cd687c2b141de0948fe15636",
+    "before.zip": "7cff2127d6da31b2edeaf70307f9fa226952b6aeb30951eacfb2c10579c7af72",
+    "changes.diff": "66e93c352c2b1fc2caf93402eb8e123950cbadbe3ee1f051ddffedcd12e1c2b8"
+  },
+  "from_snapshot": "8f16aa1b5169ebc43f3ac344175a171e0a698cb417d32ec520018f9b3e598a6f",
+  "to_snapshot": "261e03aeca0a312c64de7fee2744d125678ae12dd8d4a77f492c6cbf29634eaa"
+}

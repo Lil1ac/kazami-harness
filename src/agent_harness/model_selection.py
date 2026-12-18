@@ -13,6 +13,7 @@ ModelProvider = Annotated[str, StringConstraints(pattern=r"^custom-[a-z0-9][a-z0
 ModelId = Annotated[str, StringConstraints(min_length=1, max_length=200, pattern=r"^[^\s\x00-\x1f\x7f](?:[^\x00-\x1f\x7f]*[^\s\x00-\x1f\x7f])?$")]  # 发送给服务商的模型 ID。
 ModelVersion = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]  # 自定义端点版本，不含地址或凭据正文。
 ModelRole = Literal["explore", "review"]  # 首版允许独立选择模型的委派角色。
+ModelKind = Literal["chat", "embedding", "rerank", "image", "tts", "decision", "unknown"]  # 模型的调用用途；未知用途须先分类才能执行。
 
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})  # 允许明文 HTTP 和免密请求的本机地址。
 
@@ -25,6 +26,7 @@ class CustomProviderSettings(BaseModel):
     base_url: str = Field(min_length=1, max_length=2048)  # 兼容接口根地址，末尾可包含 /v1 或网关前缀。
     default_model: ModelId  # 未明确选择时提交给服务商的模型 ID。
     models: list[ModelId] = Field(default_factory=list, max_length=31)  # 同连接可选的其他模型，不重复默认模型。
+    model_kinds: dict[ModelId, ModelKind] = Field(default_factory=dict, max_length=32)  # 已登记模型的用途；手工登记时省略表示对话模型。
     auth: Literal["bearer", "none"] = "bearer"  # none 只适用于回环地址。
     enabled: bool = True  # 停用后不能接纳或继续使用该版本的任务。
 
@@ -68,12 +70,18 @@ class CustomProviderSettings(BaseModel):
             raise ValueError("免密接入仅限本机回环地址")
         if len(set(self.model_ids)) != len(self.model_ids):
             raise ValueError("同一服务商的模型 ID 不能重复")
+        if self.model_kinds.keys() - set(self.model_ids) or self.model_kinds.get(self.default_model, "chat") != "chat":
+            raise ValueError("用途必须对应已登记模型，默认 Agent 模型须支持对话")
         return self
 
     @property
     def model_ids(self) -> list[str]:
         """按默认模型在前的顺序返回全部登记的模型 ID。"""
         return [self.default_model, *self.models]
+
+    def supports_chat(self, model: str | None) -> bool:
+        """判断 model 是否登记为可供 Agent 调用的对话模型。未选择或用途未知均返回 False。"""
+        return model in self.model_ids and self.model_kinds.get(model, "chat") == "chat"
 
 
 class CustomProvider(CustomProviderSettings):

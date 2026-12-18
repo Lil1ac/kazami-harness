@@ -2,6 +2,36 @@ import { expect, it } from 'vitest';
 import { activitySteps, toolFailureMessage } from './activity';
 import { makeEvent } from './test/fixtures';
 
+it('修复前测试、补测提示与候选验证分别显示，空套件不能显示通过', () => {
+  // 原版断言失败不表示候选也失败，补测提示本身没有任何测试结论。
+  const steps = activitySteps([
+    { ...makeEvent(1), type: 'issue_baseline_started', payload: { command: ['python', '-m', 'unittest'] } },
+    { ...makeEvent(2), type: 'issue_baseline_result', payload: { verification: { status: 'failed' } } },
+    { ...makeEvent(3), type: 'issue_coverage_requested', payload: {} },
+    { ...makeEvent(4), type: 'verification_started', payload: { kind: 'project_tests' } },
+    { ...makeEvent(5), type: 'verification_result', payload: { verification: { status: 'error', reason: 'no_tests' } } },
+  ]);
+  expect(steps).toMatchObject([
+    { label: '修复前测试', state: 'failed' },
+    { label: '请 Agent 核对并补充测试', state: 'unknown' },
+    { label: '项目测试', state: 'unknown', errorMessage: '未收集到测试用例' },
+  ]);
+});
+
+it('构建成功与回归失败分别保留，不能将构建算作一次测试', () => {
+  // 模拟带独立构建入口的 npm 项目。
+  const steps = activitySteps([
+    { ...makeEvent(1), type: 'issue_build_started', payload: { command: ['npm', 'run', 'build'] } },
+    { ...makeEvent(2), type: 'issue_build_result', payload: { verification: { status: 'passed' } } },
+    { ...makeEvent(3), type: 'verification_started', payload: { kind: 'project_tests' } },
+    { ...makeEvent(4), type: 'verification_result', payload: { verification: { status: 'failed' } } },
+  ]);
+  expect(steps).toMatchObject([
+    { label: '项目构建', state: 'passed', arguments: ['npm', 'run', 'build'] },
+    { label: '项目测试', state: 'failed' },
+  ]);
+});
+
 it('多次检查各自保留，修复后通过不会覆盖首次失败', () => {
   // 开始和结果按实际顺序成对投影，用户可回看每次测试。
   const steps = activitySteps([

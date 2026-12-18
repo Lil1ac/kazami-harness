@@ -33,8 +33,11 @@ def test_config_merges_limits_without_mutating_overrides(tmp_path: Path) -> None
     assert config.limits.max_tool_calls == 5
     assert config.limits.command_timeout_seconds == 30.0
     assert overrides == {"requested_model": "cli-model", "limits": {"max_tool_calls": 5}}
-    empty = load_config()
-    assert empty.limits.max_model_turns == 20 and empty.provider is None and empty.requested_model is None
+    default = load_config()
+    assert default.limits.max_model_turns == 20 and default.provider == "custom-ecnu" and default.requested_model == "ecnu-plus"
+    assert load_config(overrides={"requested_model": "ecnu-max"}).api_key_env == "CHATECNU_API_KEY"
+    with pytest.raises(ConfigurationError):
+        load_config(overrides={"requested_model": "ecnu-image"})
 
 
 def test_config_does_not_read_environment_or_dotenv(tmp_path: Path, monkeypatch) -> None:

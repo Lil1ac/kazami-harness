@@ -54,7 +54,7 @@ async def replay_tool(session: Session, action: dict, hook_action: dict | None) 
     except (asyncio.CancelledError, TimeoutError) as error:
         result = interrupted_result(session, step, deadline_reached=isinstance(error, TimeoutError))
         record_tool(context, call, result, session.messages)
-        if step.started and getattr(executor, "cancelled_result", None) is not None:
+        if step.started and step.cancelled_result is not None:
             executor.permissions.finish(action, False)
         raise
     except StorageError:
@@ -67,6 +67,12 @@ async def replay_tool(session: Session, action: dict, hook_action: dict | None) 
     code = (result.get("error") or {}).get("code")
     if code == "approval_required":
         return Wait("action_approval")
+    # 已批准的命令和普通命令共享失败反馈语义。只把可确认已退出的非零结果
+    # 交给模型重新决策，审批已消费，后续调用仍逐次经过权限策略。
+    if (hook_action is None and name == "run_command" and code == "command_nonzero_exit"
+            and context.result.cleanup_status in {"complete", "not_needed"}
+            and (result.get("data") or {}).get("exit_code") not in (None, 0)):
+        return Proceed()
     if not result.get("ok"):
         return Abort("failed", code or "permission_action_failed")
     if context.result.cleanup_status in {"unknown", "incomplete"}:
@@ -99,6 +105,8 @@ async def resume_action(session: Session) -> Decision:
         if action["name"] == "verification":
             context.result.final_answer = action["final_answer"]
             session.completion_action = action
+            if action["arguments"].get("issue_phase") == "baseline":
+                return Proceed()  # 先执行获批的修前检查，再开始模型循环。
             return Finish()
         return await replay_tool(session, action, hook_action)
     except TaskError as error:

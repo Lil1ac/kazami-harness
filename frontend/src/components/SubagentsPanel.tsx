@@ -79,6 +79,7 @@ function SubagentDetails({
     }
   }
   const [after, setAfter] = useState(0); // 当前子事件页起点，零为首条。
+  const [modal, dialogHost] = Modal.useModal(); // 确认框继承本页的主题和中文环境，离开面板时一起卸载。
   const [offset, setOffset] = useState(0); // 当前报告页UTF-8字节起点，使用服务端next_offset前进。
   const query = useQuery({
     queryKey: ['subagent', parentId, record.run_id, after, offset],
@@ -97,6 +98,7 @@ function SubagentDetails({
   const report = data?.subagent.report ?? record.report; // 失败或中断也显示宿主保存的部分证据。
   return (
     <div className="subagent-details">
+      {dialogHost}
       <p className="agent-objective">{record.objective}</p>
       <div className="agent-detail-meta">
         <span>{record.role === 'develop' ? '开发' : record.role === 'explore' ? '探索' : '审阅'}</span>
@@ -154,7 +156,7 @@ function SubagentDetails({
           {record.snapshot_status === 'error' && <Alert type="error" title="代码快照未完整保存，请核对工作区。" />}
           {patch.error && <Alert type="error" title={errorMessage(patch.error)} />}
           {!active && data?.project && data.project.status !== 'discarded' && (
-            <Button danger loading={discarding} onClick={/* 丢弃仅由用户明确确认，保留固定成果。 */ () => Modal.confirm({ title: '丢弃此子任务工作树？', content: '工作目录将删除，已保存的报告、补丁和采纳记录保留。', onOk: discardWorkspace })}>丢弃子工作树</Button>
+            <Button danger loading={discarding} onClick={/* 丢弃仅由用户明确确认，保留固定成果。 */ () => modal.confirm({ title: '丢弃此子任务工作树？', content: '工作目录将删除，已保存的报告、补丁和采纳记录保留。', onOk: discardWorkspace })}>丢弃子工作树</Button>
           )}
           {data?.project?.status === 'discarded' && <p>子工作树已丢弃，以下为固定历史证据。</p>}
           {patch.data && <details><summary>子成果差异 · {record.changed_paths.length} 个文件</summary><ReviewPatch content={patch.data.content} label="子成果补丁" /><a href={patchUrl(record.run_id, parentId)} download>下载完整子补丁</a>{patch.data.truncated && <p>预览已截断，完整成果通过集成审阅逐文件查看。</p>}</details>}
@@ -291,7 +293,7 @@ function SubagentDetails({
           </details>
           <details>
             <summary>子执行上下文</summary>
-            <ContextPanel context={data.context} stopReason={record.stop_reason} />
+            <ContextPanel context={data.context} stopReason={record.stop_reason} events={data.events.items} />
           </details>
         </>
       )}
